@@ -5,12 +5,20 @@ Outputs structured JSON for Laravel to consume.
 
 Usage:
   python ingest.py --symbol RELIANCE --format json
+  python ingest.py --symbol RELIANCE TCS INFY --cache-dir /tmp/screener-cache
+  python ingest.py --symbols-file todo.txt --cache-dir /tmp/screener-cache
+
+One symbol prints one JSON object (what Laravel reads). Several print a JSON
+array, with {"symbol", "error"} for any that failed. With --cache-dir, pages
+fetched within --max-age-hours are reused, so re-running after a parser fix
+costs no requests.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -41,6 +49,7 @@ TOP_RATIO_ALIASES = {
 
 
 def fetch_html(symbol: str) -> str:
+    """Network fetch. Callers go through load_html() so the polite delay and cache apply."""
     url = f"{BASE_URL}/{symbol}/consolidated/"
     req = urllib.request.Request(
         url,
@@ -205,8 +214,40 @@ def compute_cagr(values: list[float], years: int) -> float | None:
     return round(((end / start) ** (1 / years) - 1) * 100, 2)
 
 
-def build_payload(symbol: str) -> dict[str, Any]:
-    html = fetch_html(symbol)
+# Start the clock at launch so a one-symbol process (how Laravel calls this) still waits
+# REQUEST_DELAY before its fetch, as it always has.
+_last_fetch = time.monotonic()
+
+
+def load_html(symbol: str, cache_dir: str | None = None, max_age_hours: float = 12.0) -> str:
+    """Return the company page from cache if fresh, else fetch it at most once per REQUEST_DELAY."""
+    global _last_fetch
+    path = os.path.join(cache_dir, f"{symbol}.html") if cache_dir else None
+    if path and os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_hours * 3600:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    wait = REQUEST_DELAY - (time.monotonic() - _last_fetch)
+    if wait > 0:
+        time.sleep(wait)
+    try:
+        html = fetch_html(symbol)
+    finally:
+        _last_fetch = time.monotonic()
+
+    # Only cache real company pages; a rate-limit or login page would poison reruns.
+    if path and 'id="profit-loss"' in html:
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(html)
+        os.replace(tmp, path)
+    return html
+
+
+def build_payload(symbol: str, html: str | None = None) -> dict[str, Any]:
+    if html is None:
+        html = load_html(symbol)
     soup = BeautifulSoup(html, "html.parser")
     key_metrics = extract_top_ratios(soup)
 
@@ -255,22 +296,41 @@ def build_payload(symbol: str) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fetch screener.in fundamentals")
-    parser.add_argument("--symbol", required=True, help="NSE symbol e.g. RELIANCE")
+    parser.add_argument("--symbol", nargs="+", default=[], help="NSE symbol(s) e.g. RELIANCE TCS")
+    parser.add_argument("--symbols-file", help="file of whitespace-separated symbols")
     parser.add_argument("--format", default="json", choices=["json"])
+    parser.add_argument("--cache-dir", default=os.environ.get("SCREENER_CACHE_DIR"),
+                        help="reuse fetched pages from here (env SCREENER_CACHE_DIR)")
+    parser.add_argument("--max-age-hours", type=float, default=12.0)
     args = parser.parse_args()
 
-    time.sleep(REQUEST_DELAY)
+    symbols = [s.upper() for s in args.symbol]
+    if args.symbols_file:
+        with open(args.symbols_file, encoding="utf-8") as f:
+            symbols += [s.upper() for s in f.read().split()]
+    symbols = list(dict.fromkeys(symbols))
+    if not symbols:
+        parser.error("give --symbol or --symbols-file")
 
-    try:
-        payload = build_payload(args.symbol.upper())
-        print(json.dumps(payload, indent=2))
+    results = []
+    for symbol in symbols:
+        try:
+            html = load_html(symbol, args.cache_dir, args.max_age_hours)
+            results.append(build_payload(symbol, html))
+        except urllib.error.HTTPError as e:
+            results.append({"error": f"HTTP {e.code}", "symbol": symbol})
+        except Exception as e:
+            results.append({"error": str(e), "symbol": symbol})
+
+    if len(symbols) == 1:
+        if "error" in results[0]:
+            print(json.dumps(results[0]), file=sys.stderr)
+            return 1
+        print(json.dumps(results[0], indent=2))
         return 0
-    except urllib.error.HTTPError as e:
-        print(json.dumps({"error": f"HTTP {e.code}", "symbol": args.symbol}), file=sys.stderr)
-        return 1
-    except Exception as e:
-        print(json.dumps({"error": str(e), "symbol": args.symbol}), file=sys.stderr)
-        return 1
+
+    print(json.dumps(results, indent=2))
+    return 0 if any("error" not in r for r in results) else 1
 
 
 if __name__ == "__main__":
