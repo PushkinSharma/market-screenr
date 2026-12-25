@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -34,6 +35,8 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 REQUEST_DELAY = 1.0
+RETRYABLE_HTTP_CODES = {429, 502, 503, 504}
+DEFAULT_BASE_BACKOFF = 2.0
 
 TOP_RATIO_ALIASES = {
     "market_cap": ("market cap",),
@@ -48,8 +51,28 @@ TOP_RATIO_ALIASES = {
 }
 
 
-def fetch_html(symbol: str) -> str:
-    """Network fetch. Callers go through load_html() so the polite delay and cache apply."""
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+        return seconds if seconds > 0 else None
+    except ValueError:
+        return None
+
+
+def fetch_html(
+    symbol: str,
+    max_retries: int = 3,
+    base_backoff: float = DEFAULT_BASE_BACKOFF,
+    max_retry_wait: float = 10.0,
+) -> str:
+    """Network fetch with retry/backoff on HTTP 429 and transient 5xx.
+
+    Callers go through load_html() so the polite delay and cache apply.
+    Total retry sleep is capped by max_retry_wait so single-symbol calls from
+    Laravel stay inside its 15s process timeout.
+    """
     url = f"{BASE_URL}/{symbol}/consolidated/"
     req = urllib.request.Request(
         url,
@@ -59,8 +82,33 @@ def fetch_html(symbol: str) -> str:
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+
+    waited = 0.0
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_CODES or attempt >= max_retries:
+                raise
+            retry_after = _parse_retry_after(
+                exc.headers.get("Retry-After") if exc.headers else None
+            )
+            delay = retry_after if retry_after is not None else (
+                base_backoff * (2 ** attempt) + random.uniform(0.0, 0.5)
+            )
+            remaining = max_retry_wait - waited
+            if remaining <= 0 or delay > remaining:
+                raise
+            print(
+                f"screener-ingest: {symbol} got HTTP {exc.code}, retrying in {delay:.1f}s "
+                f"(attempt {attempt + 1}/{max_retries})",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            waited += delay
+
+    raise RuntimeError(f"Unreachable retry state for {symbol}")
 
 
 def parse_float(value: str | None) -> float | None:
@@ -219,7 +267,13 @@ def compute_cagr(values: list[float], years: int) -> float | None:
 _last_fetch = time.monotonic()
 
 
-def load_html(symbol: str, cache_dir: str | None = None, max_age_hours: float = 12.0) -> str:
+def load_html(
+    symbol: str,
+    cache_dir: str | None = None,
+    max_age_hours: float = 12.0,
+    max_retries: int = 3,
+    max_retry_wait: float = 10.0,
+) -> str:
     """Return the company page from cache if fresh, else fetch it at most once per REQUEST_DELAY."""
     global _last_fetch
     path = os.path.join(cache_dir, f"{symbol}.html") if cache_dir else None
@@ -231,7 +285,7 @@ def load_html(symbol: str, cache_dir: str | None = None, max_age_hours: float = 
     if wait > 0:
         time.sleep(wait)
     try:
-        html = fetch_html(symbol)
+        html = fetch_html(symbol, max_retries=max_retries, max_retry_wait=max_retry_wait)
     finally:
         _last_fetch = time.monotonic()
 
@@ -302,6 +356,10 @@ def main() -> int:
     parser.add_argument("--cache-dir", default=os.environ.get("SCREENER_CACHE_DIR"),
                         help="reuse fetched pages from here (env SCREENER_CACHE_DIR)")
     parser.add_argument("--max-age-hours", type=float, default=12.0)
+    parser.add_argument("--max-retries", type=int, default=None,
+                        help="retries on HTTP 429/5xx (default: 2 for single symbol, 4 for batch)")
+    parser.add_argument("--max-retry-wait", type=float, default=None,
+                        help="max total retry sleep seconds per symbol (default: 10s single, 60s batch)")
     args = parser.parse_args()
 
     symbols = [s.upper() for s in args.symbol]
@@ -312,10 +370,20 @@ def main() -> int:
     if not symbols:
         parser.error("give --symbol or --symbols-file")
 
+    is_batch = len(symbols) > 1 or bool(args.symbols_file)
+    max_retries = args.max_retries if args.max_retries is not None else (4 if is_batch else 2)
+    max_retry_wait = args.max_retry_wait if args.max_retry_wait is not None else (60.0 if is_batch else 10.0)
+
     results = []
     for symbol in symbols:
         try:
-            html = load_html(symbol, args.cache_dir, args.max_age_hours)
+            html = load_html(
+                symbol,
+                args.cache_dir,
+                args.max_age_hours,
+                max_retries=max_retries,
+                max_retry_wait=max_retry_wait,
+            )
             results.append(build_payload(symbol, html))
         except urllib.error.HTTPError as e:
             results.append({"error": f"HTTP {e.code}", "symbol": symbol})
