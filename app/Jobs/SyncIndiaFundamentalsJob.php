@@ -31,10 +31,20 @@ class SyncIndiaFundamentalsJob implements ShouldQueue
                 ->where('id', $this->companyId)
                 ->get();
         } else {
-            // Prefer liquid large-caps first. Alphabetical sync was enriching
-            // ETFs/junk (20MICRONS, SILVER360) before names you actually care about.
+            // Prefer liquid large-caps first (plus local private family symbols if present).
             $limit = $this->limit ?? config('market_screenr.sync.bootstrap_company_limit');
-            $preferred = collect(config('market_screenr.preferred_nse_symbols', []))
+            $privateFamilySymbols = collect();
+            if (config('market_screenr.family.enabled')) {
+                try {
+                    if (\Illuminate\Support\Facades\Schema::connection('family')->hasTable('family_holdings')) {
+                        $privateFamilySymbols = \App\Models\Family\FamilyHolding::query()->distinct()->pluck('symbol');
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
+            $preferred = $privateFamilySymbols
+                ->merge(config('market_screenr.preferred_nse_symbols', []))
                 ->merge(collect(config('market_screenr.fallback_nse_symbols', []))->pluck('symbol'))
                 ->map(fn ($s) => strtoupper((string) $s))
                 ->unique()

@@ -5,9 +5,12 @@ namespace App\Services;
 use App\Models\Company;
 use App\Models\CompanyMetric;
 use App\Models\MetricHistory;
+use App\Services\Analysis\ForensicAuditService;
+use App\Services\Analysis\ReverseDcfCalculator;
 use App\Services\MarketData\NseQuoteFundamentalsService;
 use App\Services\MarketData\ScreenerIngestService;
 use App\Services\MarketData\YahooFinanceClient;
+use App\Support\SqliteDateUpsert;
 
 class FundamentalsSyncService
 {
@@ -16,14 +19,13 @@ class FundamentalsSyncService
         private NseQuoteFundamentalsService $nseQuote,
         private YahooFinanceClient $yahoo,
         private MetricCalculator $calculator,
+        private ReverseDcfCalculator $reverseDcf,
+        private ForensicAuditService $forensicAudit,
     ) {}
 
     public function syncCompany(Company $company): CompanyMetric
     {
-        $screenerData = [];
-
         if ($company->market === 'IN') {
-            // NSE first, then Yahoo fallback for valuation when Cloud blocks NSE
             $this->nseQuote->applyToCompany($company);
             $this->applyYahooValuationIfMissing($company);
 
@@ -37,6 +39,20 @@ class FundamentalsSyncService
 
         $metric = $this->calculator->computeAndStore($company);
 
+        // Compute deterministic Reverse-DCF & Forensic Cash-Flow Audit on fresh metric
+        $dcf = $this->reverseDcf->calculate($company->fresh(), $metric);
+        $metric->fill([
+            'reverse_dcf_implied_cagr' => $dcf['implied_cagr'] ?? null,
+            'reverse_dcf_model' => $dcf['model'] ?? null,
+        ]);
+
+        $audit = $this->forensicAudit->audit($company->fresh(), $metric);
+        $metric->fill([
+            'forensic_score' => $audit['score'],
+            'forensic_flags' => $audit['flags'],
+        ]);
+        $metric->save();
+
         $company->update(['fundamentals_synced_at' => now()]);
 
         return $metric->fresh();
@@ -45,15 +61,17 @@ class FundamentalsSyncService
     /**
      * @param  array<string, mixed>  $data
      */
-    private function applyScreenerData(Company $company, array $data): void
+    public function applyScreenerData(Company $company, array $data): void
     {
         $keyMetrics = $data['key_metrics'] ?? [];
         $ratios = $data['ratios'] ?? [];
         $shareholding = $data['shareholding'] ?? [];
+        $forensics = $data['forensics'] ?? [];
 
         $companyAttrs = array_filter([
             'sector' => is_string($data['sector'] ?? null) ? $data['sector'] : null,
             'industry' => is_string($data['industry'] ?? null) ? $data['industry'] : null,
+            'bse_code' => is_string($data['bse_code'] ?? null) ? $data['bse_code'] : null,
         ]);
         if ($companyAttrs !== []) {
             $company->update($companyAttrs);
@@ -70,9 +88,12 @@ class FundamentalsSyncService
             'current_pe' => $this->parseFloat($keyMetrics['pe'] ?? null),
             'current_pb' => $pb,
             'current_price' => $currentPrice,
+            'current_ev_ebitda' => $this->parseFloat($keyMetrics['ev_ebitda'] ?? null),
             'roce' => $this->parseFloat($keyMetrics['roce'] ?? $ratios['roce'] ?? null),
             'roe' => $this->parseFloat($keyMetrics['roe'] ?? $ratios['roe'] ?? null),
             'debt_to_equity' => $this->parseFloat($keyMetrics['debt_to_equity'] ?? null),
+            'interest_coverage' => $this->parseFloat($keyMetrics['interest_coverage'] ?? null),
+            'fcf' => $this->parseFloat($keyMetrics['fcf'] ?? null),
             'market_cap' => $this->parseFloat($keyMetrics['market_cap'] ?? null),
             'promoter_holding' => $this->parseFloat($shareholding['promoter_pct'] ?? null),
             'fii_holding' => $this->parseFloat($shareholding['fii_pct'] ?? null),
@@ -80,14 +101,27 @@ class FundamentalsSyncService
             'fii_holding_change_qoq' => $this->parseFloat($shareholding['fii_change_qoq'] ?? null),
             'dii_holding_change_qoq' => $this->parseFloat($shareholding['dii_change_qoq'] ?? null),
             'revenue_cagr_3y' => $this->parseFloat($data['revenue_cagr_3y'] ?? null),
+            'revenue_cagr_5y' => $this->parseFloat($data['revenue_cagr_5y'] ?? null),
             'profit_cagr_3y' => $this->parseFloat($data['profit_cagr_3y'] ?? null),
+            'profit_cagr_5y' => $this->parseFloat($data['profit_cagr_5y'] ?? null),
             'pe_avg_5y' => $this->parseFloat($data['pe_avg_5y'] ?? null),
             'pe_avg_10y' => $this->parseFloat($data['pe_avg_10y'] ?? null),
+            'cfo_ttm' => $this->parseFloat($forensics['cfo_ttm'] ?? null),
+            'ebitda_ttm' => $this->parseFloat($forensics['ebitda_ttm'] ?? null),
+            'cfo_to_ebitda_3y' => $this->parseFloat($forensics['cfo_to_ebitda_3y'] ?? null),
+            'cfo_to_pat_3y' => $this->parseFloat($forensics['cfo_to_pat_3y'] ?? null),
+            'net_debt' => $this->parseFloat($forensics['net_debt'] ?? null),
+            'opm_latest_pct' => $this->parseFloat($forensics['opm_latest_pct'] ?? null),
+            'opm_yoy_bps' => $this->parseFloat($forensics['opm_yoy_bps'] ?? null),
+            'debtor_days' => $this->parseFloat($forensics['debtor_days'] ?? null),
+            'working_capital_days' => $this->parseFloat($forensics['working_capital_days'] ?? null),
         ];
 
-        CompanyMetric::query()->updateOrCreate(
-            ['company_id' => $company->id, 'as_of_date' => today()],
+        SqliteDateUpsert::updateOrCreate(
+            CompanyMetric::class,
+            ['company_id' => $company->id, 'as_of_date' => today()->toDateString()],
             array_filter($attrs, fn ($v) => $v !== null),
+            'as_of_date',
         );
 
         $this->storeHistoricalMetrics($company, $data);
@@ -98,15 +132,19 @@ class FundamentalsSyncService
      */
     private function storeHistoricalMetrics(Company $company, array $data): void
     {
-        foreach (['pe', 'roce', 'roe', 'ev_ebitda'] as $key) {
+        foreach (['pe', 'roce', 'roe', 'ev_ebitda', 'cfo', 'ebitda', 'fcf', 'opm_q', 'sales_q', 'pat_q', 'debtor_days'] as $key) {
             $series = $data['history'][$key] ?? [];
             foreach ($series as $point) {
                 if (! isset($point['date'], $point['value'])) {
                     continue;
                 }
 
-                // SQLite may store dates as "Y-m-d H:i:s"; match with whereDate then upsert.
-                $periodDate = \Carbon\Carbon::parse($point['date'])->startOfDay();
+                try {
+                    $periodDate = \Carbon\Carbon::parse($point['date'])->startOfDay();
+                } catch (\Throwable) {
+                    continue;
+                }
+
                 $periodType = $point['type'] ?? 'annual';
 
                 $existing = MetricHistory::query()
@@ -139,7 +177,7 @@ class FundamentalsSyncService
     {
         $existing = CompanyMetric::query()
             ->where('company_id', $company->id)
-            ->where('as_of_date', today())
+            ->whereDate('as_of_date', today()->toDateString())
             ->first();
 
         if ($existing?->current_pe !== null) {
@@ -152,9 +190,11 @@ class FundamentalsSyncService
             return;
         }
 
-        CompanyMetric::query()->updateOrCreate(
-            ['company_id' => $company->id, 'as_of_date' => today()],
+        SqliteDateUpsert::updateOrCreate(
+            CompanyMetric::class,
+            ['company_id' => $company->id, 'as_of_date' => today()->toDateString()],
             $snapshot,
+            'as_of_date',
         );
     }
 

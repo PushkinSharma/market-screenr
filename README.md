@@ -10,11 +10,11 @@ Built with Laravel + Livewire. India is the main focus today; US support works b
 
 ## What you get
 
-- **Ranked screener** — score stocks on 6 buckets you can re-weight (quality, sector trend, valuation, drawdown, momentum, results)
-- **Company page** — key ratios, drawdown vs highs/lows, moving averages, score breakdown, charts
+- **Ranked screener** — score stocks on 6 buckets with **True Relative Strength vs. Nifty 500 (`^CRSLDX`)**, **Stage-2 Breakout / Pullback-at-Support** setup detection, and **free BSE/NSE corporate catalyst filings**
+- **Company page** — 50/200-DMA chart overlay, interactive **Reverse-DCF** (10Y FCF + automatic BFSI Justified-P/B), deterministic **Forensic Cash-Flow Audit** (CFO/EBITDA, CFO/PAT, debtor days, OPM YoY), BSE/NSE catalyst timeline, and persisted **Gemini Flash 1-page Institutional Memo**
 - **Weight presets** — tweak what matters to you and recompute ranks
-- **Daily sync jobs** — refresh universe, fundamentals, MTF list, and scores
-- **Optional AI briefing** — Gemini Flash + web search on a company page
+- **Optional Private Family Office Command Center (`/family`)** — strict privacy-isolated multi-PAN portfolio & risk radar (Wilder RSI(14), MACD curl, 50-DMA trailing stops, concentration & AMC alerts), **3-PAN Tax & Rotation Planner (`/family/tax-planner`)**, and **Alpha Lab Experiment Ledger (`/family/alpha-lab`)**. All personal data lives strictly in gitignored `storage/app/private/family/` (`office.sqlite` + JSON snapshots); generic demo fixtures ship in `database/fixtures/`.
+- **Daily sync jobs** — refresh universe, Nifty 500 benchmark, fundamentals, catalysts, MTF list, and scores
 
 ## Requirements
 

@@ -22,6 +22,109 @@ return [
         'base_url' => env('YAHOO_BASE_URL', 'https://query1.finance.yahoo.com/v8/finance/chart'),
     ],
 
+    'benchmark' => [
+        'symbol' => env('MARKET_SCREENR_BENCHMARK_SYMBOL', '^CRSLDX'),
+        'fallback_symbol' => env('MARKET_SCREENR_BENCHMARK_FALLBACK', '^NSEI'),
+        'label' => 'Nifty 500',
+    ],
+
+    'catalysts' => [
+        'bse_url' => env('BSE_ANNOUNCEMENTS_URL', 'https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w'),
+        'nse_url' => env('NSE_ANNOUNCEMENTS_URL', 'https://www.nseindia.com/api/corporate-announcements'),
+        'lookback_days' => (int) env('MARKET_SCREENR_CATALYST_DAYS', 30),
+    ],
+
+    'family' => [
+        'enabled' => (bool) env('FAMILY_OFFICE_ENABLED', env('APP_ENV', 'production') === 'local'),
+        'demo_mode' => (bool) env('FAMILY_OFFICE_DEMO_MODE', false),
+        'data_dir' => env('FAMILY_OFFICE_DATA_DIR') ?: storage_path('app/private/family'),
+        'auth_user' => env('FAMILY_OFFICE_AUTH_USER'),
+        'auth_pass' => env('FAMILY_OFFICE_AUTH_PASS'),
+        'tax' => [
+            'sec_112a_exemption_inr' => 125000,
+            'ltcg_rate_with_cess' => 0.13,   // 12.5% + 4% health & education cess
+            'stcg_rate_with_cess' => 0.208,  // 20% + 4% health & education cess
+            'full_service_brokerage_pct' => 0.50,
+            'negotiated_brokerage_pct' => 0.10,
+            'discount_brokerage_pct' => 0.00,
+        ],
+        // Generic Indian corporate-group taxonomy (overridable via private family_rules.json)
+        'corporate_groups' => [
+            'ADANIENT' => 'Adani Group',
+            'ADANIPORTS' => 'Adani Group',
+            'ADANIPOWER' => 'Adani Group',
+            'ADANIGREEN' => 'Adani Group',
+            'ATGL' => 'Adani Group',
+            'AWL' => 'Adani Group',
+            'AMBUJACEM' => 'Adani Group',
+            'TCS' => 'Tata Group',
+            'TATAPOWER' => 'Tata Group',
+            'TATACONSUM' => 'Tata Group',
+            'TATAMOTORS' => 'Tata Group',
+            'TATASTEEL' => 'Tata Group',
+            'TITAN' => 'Tata Group',
+            'TRENT' => 'Tata Group',
+            'VOLTAS' => 'Tata Group',
+            'HDFCBANK' => 'HDFC Group',
+            'HDFCLIFE' => 'HDFC Group',
+            'HDFCAMC' => 'HDFC Group',
+            'HDFCSML250' => 'HDFC Group',
+            'RELIANCE' => 'Reliance Group',
+            'JIOFIN' => 'Reliance Group',
+            'SBIN' => 'PSU Banks',
+            'PNB' => 'PSU Banks',
+            'BANKBARODA' => 'PSU Banks',
+            'CANBK' => 'PSU Banks',
+            'UNIONBANK' => 'PSU Banks',
+            'IOB' => 'PSU Banks',
+            'BHARTIARTL' => 'Bharti Group',
+            'IDEA' => 'Aditya Birla / Telecom',
+            'HINDALCO' => 'Aditya Birla Group',
+            'ULTRACEMCO' => 'Aditya Birla Group',
+            'GRASIM' => 'Aditya Birla Group',
+            'BAJFINANCE' => 'Bajaj Group',
+            'BAJAJFINSV' => 'Bajaj Group',
+            'BAJAJ-AUTO' => 'Bajaj Group',
+            'M&M' => 'Mahindra Group',
+            'SUNPHARMA' => 'Sun Pharma Group',
+        ],
+        'sector_normalization' => [
+            'banking' => 'BFSI',
+            'banking (psu)' => 'BFSI',
+            'banking (private)' => 'BFSI',
+            'financial services' => 'BFSI',
+            'bfsi' => 'BFSI',
+            'capital markets' => 'BFSI',
+            'cables & cap goods' => 'Cap Goods & T&D',
+            'cap goods & t&d' => 'Cap Goods & T&D',
+            'cap goods' => 'Cap Goods & T&D',
+            'power t&d (sme)' => 'Cap Goods & T&D',
+            'power & renewables' => 'Power & Utilities',
+            'power utility' => 'Power & Utilities',
+            'power' => 'Power & Utilities',
+            'auto-tech' => 'Auto & Ancillaries',
+            'auto' => 'Auto & Ancillaries',
+            'export textiles' => 'Textiles & Apparel',
+            'export apparel' => 'Textiles & Apparel',
+            'it (etf)' => 'IT & Tech',
+            'it / geospatial' => 'IT & Tech',
+            'it' => 'IT & Tech',
+            'b2b tech' => 'Internet & Consumer Tech',
+            'consumer tech' => 'Internet & Consumer Tech',
+            'metals & recycling' => 'Metals & Materials',
+            'metals' => 'Metals & Materials',
+            'specialty chem' => 'Chemicals',
+            'pharma' => 'Pharma & Healthcare',
+            'healthcare' => 'Pharma & Healthcare',
+            'infra & ports' => 'Infra & Logistics',
+            'infra' => 'Infra & Logistics',
+            'telecom' => 'Telecom',
+            'fmcg' => 'FMCG',
+            'ems' => 'EMS & Electronics',
+            'etf' => 'Diversified ETFs',
+        ],
+    ],
+
     'http' => [
         'timeout' => (int) env('MARKET_SCREENR_HTTP_TIMEOUT', 8),
         'connect_timeout' => (int) env('MARKET_SCREENR_HTTP_CONNECT_TIMEOUT', 3),
@@ -65,21 +168,17 @@ return [
         'mtf_list_day' => 2, // monthly on 2nd
         'scores_at' => '22:30',
         'bootstrap_company_limit' => (int) env('MARKET_SCREENR_BOOTSTRAP_LIMIT', 20),
-        'price_history_years' => (int) env('MARKET_SCREENR_PRICE_HISTORY_YEARS', 1),
+        'price_history_years' => (int) env('MARKET_SCREENR_PRICE_HISTORY_YEARS', 2),
         // Measured locally ~4–5s/stock (Screener.in + Yahoo). Used for ETA hints.
         'seconds_per_stock_estimate' => (float) env('MARKET_SCREENR_SECONDS_PER_STOCK', 4.5),
     ],
 
     /*
-    | Symbols to enrich first during local India sync (before alphabetical junk).
-    | Add your watchlist here — sync will prioritize these every day.
-    */
-    /*
-    | ~100 liquid / thematic names. screener:enrich prioritizes these before
-    | alphabetical fill. Edit freely — this is your daily research universe.
+    | ~220 liquid large/mid/small-cap NSE names across major Indian growth themes.
+    | screener:discover & screener:enrich prioritize these for momentum & sector breadth.
     */
     'preferred_nse_symbols' => [
-        // Nifty heavyweights
+        // Nifty heavyweights & core compounders
         'RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'HINDUNILVR', 'ITC',
         'SBIN', 'BHARTIARTL', 'KOTAKBANK', 'LT', 'AXISBANK', 'ASIANPAINT', 'MARUTI',
         'TITAN', 'SUNPHARMA', 'WIPRO', 'ULTRACEMCO', 'NESTLEIND', 'BAJFINANCE',
@@ -88,21 +187,53 @@ return [
         'M&M', 'TATAMOTORS', 'INDUSINDBK', 'HDFCLIFE', 'SBILIFE', 'CIPLA', 'DRREDDY',
         'DIVISLAB', 'APOLLOHOSP', 'GRASIM', 'HINDALCO', 'COALINDIA', 'BPCL', 'IOC',
         'BRITANNIA', 'TATACONSUM', 'JINDALSTEL', 'VEDL', 'TRENT', 'DMART', 'PIDILITIND',
-        // Cap goods / defence / EMS / power chain (bottleneck themes)
-        'BEL', 'HAL', 'BHEL', 'SIEMENS', 'ABB', 'POLYCAB', 'DIXON', 'CGPOWER', 'KEI',
-        'APLAPOLLO', 'HAVELLS', 'VOLTAS', 'BLUESTARCO', 'THERMAX', 'CUMMINSIND',
-        'SCHAEFFLER', 'TIMKEN', 'SKFINDIA', 'BOSCHLTD', 'MOTHERSON', 'BHARATFORG',
-        'SOLARINDS', 'DEEPAKNTR', 'AARTIIND', 'SRF', 'PIIND', 'NAVINFLUOR',
-        'LTIM', 'PERSISTENT', 'COFORGE', 'MPHASIS', 'OFSS',
-        'INDIGO', 'ZOMATO', 'PAYTM', 'POLICYBZR', 'NYKAA',
-        'IRCTC', 'IRFC', 'RECLTD', 'PFC', 'NHPC', 'SJVN',
-        'GODREJCP', 'DABUR', 'MARICO', 'COLPAL', 'UNITDSPR',
-        'PAGEIND', 'ABBOTINDIA', 'TORNTPHARM', 'LUPIN', 'AUROPHARMA',
-        'BANKBARODA', 'PNB', 'CANBK', 'UNIONBANK', 'IDFCFIRSTB',
-        'CHOLAFIN', 'MUTHOOTFIN', 'SHRIRAMFIN', 'MFSL',
-        'DLF', 'GODREJPROP', 'OBEROIRLTY', 'PRESTIGE', 'LODHA',
-        'AMBUJACEM', 'SHREECEM', 'DALBHARAT', 'RAMCOCEM',
-        'GAIL', 'PETRONET', 'IGL', 'MGL',
+        // Defence, Aerospace & Railways
+        'BEL', 'HAL', 'MAZDOCK', 'COCHINSHIP', 'GRSE', 'BDL', 'DATAPATTNS', 'PARAS',
+        'SOLARINDS', 'ASTRAMICRO', 'ZEN', 'RVNL', 'IRCON', 'TITAGARH', 'JWL', 'BEML',
+        // Power T&D, Transformers, Cables & Renewables
+        'CGPOWER', 'SIEMENS', 'ABB', 'BHEL', 'POWERINDIA', 'GEVT&D', 'TRIL', 'VOLTAMP',
+        'APARINDS', 'POLYCAB', 'KEI', 'RRKABEL', 'CUMMINSIND', 'THERMAX', 'TDPS',
+        'TATAPOWER', 'TORNTPOWER', 'JSWENERGY', 'NHPC', 'SJVN', 'SUZLON', 'INOXWIND',
+        'WAAREEENER', 'PREMIERENE', 'KPI', 'TRANSRAILL', 'SUPREMEPWR',
+        // EMS, Semiconductors & Precision Engineering
+        'DIXON', 'AMBER', 'KAYNES', 'SYRMA', 'PGEL', 'AVALON', 'CYIENTDLM', 'NETWEB',
+        'SCHAEFFLER', 'TIMKEN', 'SKFINDIA', 'BOSCHLTD', 'ELGIEQUIP', 'KPIL', 'KEC',
+        'TECHNOE', 'HBLENGINE', 'ELECON', 'ACTIONCONST', 'AIAENG', 'CARBORUNIV',
+        // Auto Ancillaries & EV Supply Chain
+        'MOTHERSON', 'BHARATFORG', 'SONACOMS', 'UNOMINDA', 'ENDURANCE', 'EXIDEIND',
+        'ARE&M', 'PRICOLLTD', 'SANSERA', 'SUPRAJIT', 'CRAFTSMAN', 'GABRIEL', 'TVSMOTOR',
+        // Specialty Chemicals, Fluorochem & AgChem
+        'SRF', 'NAVINFLUOR', 'DEEPAKNTR', 'PIIND', 'AARTIIND', 'JUBLINGREA', 'FINEORG',
+        'CLEAN', 'FLUOROCHEM', 'ATUL', 'VINATIORGA', 'ALKYLAMINE', 'NEOGEN', 'PCBL',
+        // Pharma, CDMO & Hospitals
+        'LUPIN', 'TORNTPHARM', 'AUROPHARMA', 'AJANTPHARM', 'ABBOTINDIA', 'ALKEM',
+        'LAURUSLABS', 'SYNGENE', 'NEULANDLAB', 'SUVENPHAR', 'GLENMARK', 'IPCALAB',
+        'JBCHEPHARM', 'MAXHEALTH', 'FORTIS', 'MEDANTA', 'NARAYANA', 'KIMS', 'YATHARTH',
+        'RAINBOW', 'LALPATHLAB', 'METROPOLIS',
+        // Export Textiles, Apparel & Footwear
+        'KPRMILL', 'PGIL', 'GOKEX', 'PAGEIND', 'TRIDENT', 'WELSPUNLIV', 'VARDHACRLC',
+        'ARVIND', 'GARFIBRES', 'RAYMOND', 'METROBRAND', 'CAMPUS',
+        // Capital Markets, Exchanges, Wealth & Fintech
+        'BSE', 'CDSL', 'MCX', 'CAMS', 'KFINTECH', 'ANGELONE', 'NUVAMA', '360ONE',
+        'ANANDRATHI', 'IIFLCAPS', 'HDFCAMC', 'NAM-INDIA', 'MOTILALOFS', 'PAYTM',
+        'POLICYBZR', 'JIOFIN', 'GROWW',
+        // Midcap IT, ER&D & Digital Platforms
+        'PERSISTENT', 'COFORGE', 'LTIM', 'MPHASIS', 'OFSS', 'KPITTECH', 'TATAELXSI',
+        'LTTS', 'CYIENT', 'ZENSARTECH', 'BSOFT', 'SONATSOFTW', 'NEWGEN', 'KRN',
+        'ETERNAL', 'NYKAA', 'INDIAMART', 'NAUKRI', 'AFFLE', 'MAPMYINDIA', 'CEINSYS',
+        // PSU Banks, Private Banks & NBFCs
+        'BANKBARODA', 'PNB', 'CANBK', 'UNIONBANK', 'INDIANB', 'IDFCFIRSTB', 'FEDERALBNK',
+        'KARURVYSYA', 'CHOLAFIN', 'SHRIRAMFIN', 'SUNDARMFIN', 'MUTHOOTFIN', 'MANAPPURAM',
+        'BAJAJHFL', 'LICHSGFIN', 'POONAWALLA', 'SBICARD', 'MFSL', 'RECLTD', 'PFC', 'IRFC',
+        // Real Estate, Cement, Building Materials & Metals
+        'DLF', 'GODREJPROP', 'OBEROIRLTY', 'PRESTIGE', 'LODHA', 'PHOENIXLTD', 'SOBHA',
+        'AMBUJACEM', 'SHREECEM', 'DALBHARAT', 'JKCEMENT', 'APLAPOLLO', 'ASTRAL', 'SUPREMEIND',
+        'HAVELLS', 'VOLTAS', 'BLUESTARCO', 'CERA', 'KAJARIACER', 'NATIONALUM', 'NMDC', 'GRAVITA',
+        // Hotels, Aviation, Consumer & Energy
+        'INDIGO', 'INDHOTEL', 'CHALET', 'EIHOTEL', 'LEMONTREE', 'JUBLFOOD', 'DEVYANI',
+        'KALYANKJIL', 'TITAN', 'GODREJCP', 'DABUR', 'MARICO', 'COLPAL', 'UNITDSPR', 'RADICO',
+        'GAIL', 'PETRONET', 'IGL', 'MGL', 'GSPL', 'OIL', 'IRCTC', 'CONCOR', 'DELHIVERY',
+        'CEIGALL', 'NCC', 'PNCINFRA', 'GRINFRA', 'HG', 'KNRCON',
     ],
 
     /*

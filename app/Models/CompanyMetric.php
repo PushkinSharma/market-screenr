@@ -40,13 +40,44 @@ class CompanyMetric extends Model
         'fii_holding_change_qoq',
         'dii_holding_change_qoq',
         'market_cap',
+        'dma_20',
         'dma_50',
         'dma_100',
         'dma_200',
+        'distance_from_dma_50_pct',
         'distance_from_dma_200_pct',
+        'dma_200_slope_20d',
+        'rsi_14',
+        'macd_line',
+        'macd_signal',
+        'macd_histogram',
+        'macd_curl',
+        'volume_dryup_ratio',
+        'consecutive_closes_below_dma_50',
+        'trailing_stop_signal',
         'rs_52w',
+        'rs_nifty500_3m',
+        'rs_nifty500_6m',
+        'rs_nifty500_12m',
+        'rs_composite_score',
+        'rs_rating',
+        'setup_stage',
+        'setup_notes',
         'volume_spike_ratio',
         'delivery_pct',
+        'cfo_ttm',
+        'ebitda_ttm',
+        'cfo_to_ebitda_3y',
+        'cfo_to_pat_3y',
+        'net_debt',
+        'opm_latest_pct',
+        'opm_yoy_bps',
+        'debtor_days',
+        'working_capital_days',
+        'reverse_dcf_implied_cagr',
+        'reverse_dcf_model',
+        'forensic_score',
+        'forensic_flags',
         'rank_business_quality',
         'rank_sector_tailwind',
         'rank_valuation',
@@ -59,6 +90,7 @@ class CompanyMetric extends Model
     {
         return [
             'as_of_date' => 'date',
+            'forensic_flags' => 'array',
         ];
     }
 
@@ -88,6 +120,18 @@ class CompanyMetric extends Model
             $this->valuation_percentile <= 60 => 'Fair',
             $this->valuation_percentile <= 80 => 'Expensive',
             default => 'Very Expensive',
+        };
+    }
+
+    public function setupLabel(): string
+    {
+        return match ($this->setup_stage) {
+            'stage2_breakout' => 'Stage-2 Breakout',
+            'pullback_at_support' => 'Pullback @ Support',
+            'stage2_uptrend' => 'Stage-2 Uptrend',
+            'base_building' => 'Base Building',
+            'downtrend' => 'Downtrend',
+            default => '—',
         };
     }
 }

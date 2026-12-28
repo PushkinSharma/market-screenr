@@ -66,6 +66,48 @@ class NseClient
     }
 
     /**
+     * Fetch recent NSE corporate announcements for a symbol (free public JSON endpoint).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function fetchCorporateAnnouncements(string $symbol, int $days = 30): array
+    {
+        try {
+            $this->warmSession();
+
+            $response = Http::withHeaders($this->headers())
+                ->connectTimeout(config('market_screenr.http.connect_timeout'))
+                ->timeout(config('market_screenr.http.timeout'))
+                ->get(config('market_screenr.catalysts.nse_url'), [
+                    'index' => 'equities',
+                    'symbol' => strtoupper($symbol),
+                    'from_date' => now()->subDays($days)->format('d-m-Y'),
+                    'to_date' => now()->format('d-m-Y'),
+                ]);
+
+            if ($response->failed()) {
+                Log::info('NSE corporate announcements unavailable', [
+                    'symbol' => $symbol,
+                    'status' => $response->status(),
+                ]);
+
+                return [];
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : [];
+        } catch (\Throwable $e) {
+            Log::info('NSE corporate announcements exception', [
+                'symbol' => $symbol,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
+    }
+
+    /**
      * @return array<int, string>
      */
     public function fetchMtfEligibleSymbols(): array
