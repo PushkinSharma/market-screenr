@@ -1,0 +1,67 @@
+{
+  "as_of": "2026-12-01",
+  "currency": "INR",
+  "is_demo": true,
+  "macro_snapshot": {
+    "rbi_repo_rate_pct": 6.0,
+    "nifty50_level": 25000,
+    "note": "Generic demo fixture shipped with MIT repo — zero personal financial data."
+  },
+  "portfolios": {
+    "member_a": {
+      "owner": "Member A (Growth)",
+      "mandate": "High-growth GARP + selective momentum; anti-churn",
+      "deployable_cash_inr": 150000,
+      "us_equity_vested_inr": 250000,
+      "fy27_28_fresh_capital_plan_inr": {
+        "total": 600000,
+        "india_direct": 360000,
+        "india_direct_mf": 240000
+      },
+      "tax_fy26_27": {
+        "sec_112_etf_ltcg_inr": 45000,
+        "sec_112a_equity_ltcl_est_inr": -18000,
+        "rule": "Defer equity LTCG switches until April 1 next FY to preserve LTCL offset"
+      },
+      "direct_holdings": [
+        {"symbol": "HDFCBANK", "qty": 120, "lt_qty": 80, "avg_price": 1520.00, "sector": "Banking (Private)", "status": "core"},
+        {"symbol": "INFY", "qty": 110, "lt_qty": 90, "avg_price": 1480.00, "sector": "IT", "status": "core"},
+        {"symbol": "POLYCAB", "qty": 30, "lt_qty": 15, "avg_price": 5600.00, "sector": "Cables & Cap Goods", "status": "core"},
+        {"symbol": "DIVISLAB", "qty": 35, "lt_qty": 20, "avg_price": 4100.00, "sector": "Pharma", "status": "core"},
+        {"symbol": "M&M", "qty": 65, "lt_qty": 20, "avg_price": 2650.00, "sector": "Auto", "status": "satellite"}
+      ],
+      "mutual_funds": [
+        {"name": "Demo Midcap Regular Growth", "amc": "Demo AMC", "fund_manager": "Manager X", "value_inr": 350000, "gain_inr": 85000, "plan": "regular", "sip_inr": 0, "action": "switch_direct_apr_2027"},
+        {"name": "Demo Nifty 50 Index Direct Growth", "amc": "Demo Index AMC", "fund_manager": "Passive", "value_inr": 200000, "gain_inr": 32000, "plan": "direct", "sip_inr": 15000, "action": "active_sip"}
+      ]
+    },
+    "member_b": {
+      "owner": "Member B (Core Compounder)",
+      "mandate": "Steady compounding + de-risk single-stock concentration",
+      "deployable_cash_inr": 300000,
+      "direct_holdings": [
+        {"symbol": "RELIANCE", "qty": 1200, "lt_qty": 1200, "avg_price": 980.00, "sector": "Energy", "status": "trim_concentrated_from_apr_2027"},
+        {"symbol": "TCS", "qty": 160, "lt_qty": 160, "avg_price": 3250.00, "sector": "IT", "status": "core"},
+        {"symbol": "BHARTIARTL", "qty": 250, "lt_qty": 150, "avg_price": 1210.00, "sector": "Telecom", "status": "core"},
+        {"symbol": "SBIN", "qty": 450, "lt_qty": 450, "avg_price": 620.00, "sector": "Banking (PSU)", "status": "core"}
+      ],
+      "mutual_funds": [
+        {"name": "Demo Flexi Cap Direct Growth", "amc": "Alpha AMC", "fund_manager": "Manager Y", "value_inr": 2500000, "gain_inr": 620000, "plan": "direct", "sip_inr": 25000, "action": "diversify_future_sip"}
+      ]
+    },
+    "member_c": {
+      "owner": "Member C (Balanced)",
+      "mandate": "Safety-first dividend compounders + capped growth satellites",
+      "deployable_cash_inr": 200000,
+      "direct_holdings": [
+        {"symbol": "ITC", "qty": 1600, "lt_qty": 1600, "avg_price": 320.00, "sector": "FMCG", "status": "core"},
+        {"symbol": "SUNPHARMA", "qty": 220, "lt_qty": 150, "avg_price": 1320.00, "sector": "Pharma", "status": "core"},
+        {"symbol": "TATACONSUM", "qty": 320, "lt_qty": 200, "avg_price": 940.00, "sector": "FMCG", "status": "core"},
+        {"symbol": "HDFCBANK", "qty": 200, "lt_qty": 120, "avg_price": 1510.00, "sector": "Banking (Private)", "status": "core"}
+      ],
+      "mutual_funds": [
+        {"name": "Demo Large Cap Regular Growth", "amc": "Legacy AMC", "fund_manager": "Manager Z", "value_inr": 800000, "gain_inr": 140000, "plan": "regular", "sip_inr": 0, "action": "switch_direct_apr_2027"}
+      ]
+    }
+  }
+}

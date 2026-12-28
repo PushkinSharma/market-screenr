@@ -39,7 +39,7 @@ enum ScoreComponent: string
                 'promoter_holding' => true,
             ],
             self::SectorTailwind => [
-                'rs_52w' => true,
+                'rs_composite_score' => true,
                 'revenue_cagr_3y' => true,
             ],
             self::Valuation => [
@@ -53,6 +53,7 @@ enum ScoreComponent: string
             ],
             self::Momentum => [
                 'distance_from_dma_200_pct' => true,
+                'distance_from_dma_50_pct' => true,
                 'volume_spike_ratio' => true,
                 'delivery_pct' => true,
             ],

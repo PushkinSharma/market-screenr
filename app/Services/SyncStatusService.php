@@ -13,9 +13,11 @@ class SyncStatusService
     /** @var array<string, array{label: string, market: string}> */
     public const SOURCES = [
         'nse_universe' => ['label' => 'NSE Universe', 'market' => 'IN'],
-        'us_universe' => ['label' => 'US Universe', 'market' => 'US'],
-        'bse_mtf' => ['label' => 'BSE MTF (Group I)', 'market' => 'IN'],
+        'benchmark_nifty500' => ['label' => 'Nifty 500 Benchmark', 'market' => 'IN'],
         'screener_in' => ['label' => 'India Fundamentals', 'market' => 'IN'],
+        'bse_nse_catalysts' => ['label' => 'BSE/NSE Catalysts', 'market' => 'IN'],
+        'bse_mtf' => ['label' => 'BSE MTF (Group I)', 'market' => 'IN'],
+        'us_universe' => ['label' => 'US Universe', 'market' => 'US'],
         'businessquant' => ['label' => 'BusinessQuant (US)', 'market' => 'US'],
         'manual_bootstrap' => ['label' => 'Manual Bootstrap', 'market' => 'ALL'],
         'scores' => ['label' => 'MTF Score Engine', 'market' => 'ALL'],

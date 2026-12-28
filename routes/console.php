@@ -1,6 +1,8 @@
 <?php
 
 use App\Jobs\ComputeScreenerScoresJob;
+use App\Jobs\SyncBenchmarkJob;
+use App\Jobs\SyncCatalystsJob;
 use App\Jobs\SyncIndiaFundamentalsJob;
 use App\Jobs\SyncIndiaUniverseJob;
 use App\Jobs\SyncMtfGroupListJob;
@@ -26,8 +28,16 @@ Schedule::job(new SyncMtfGroupListJob)
     ->monthlyOn(config('market_screenr.sync.mtf_list_day'), '08:00')
     ->timezone('Asia/Kolkata');
 
+Schedule::job(new SyncBenchmarkJob)
+    ->dailyAt('20:45')
+    ->timezone('Asia/Kolkata');
+
 Schedule::job(new SyncIndiaFundamentalsJob)
     ->dailyAt(config('market_screenr.sync.india_fundamentals_at'))
+    ->timezone('Asia/Kolkata');
+
+Schedule::job(new SyncCatalystsJob)
+    ->dailyAt('21:45')
     ->timezone('Asia/Kolkata');
 
 Schedule::job(new SyncUsFundamentalsJob)

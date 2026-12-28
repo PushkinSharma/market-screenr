@@ -11,14 +11,16 @@ use Illuminate\Support\Facades\Log;
 class YahooFinanceClient
 {
     /**
+     * Fetch daily OHLCV bars for any raw Yahoo symbol (e.g. RELIANCE.NS, NSE.BO, ^CRSLDX).
+     *
      * @return array<int, array{date: string, open: float|null, high: float|null, low: float|null, close: float|null, volume: int|null}>
      */
-    public function history(Company $company, int $years = 10): array
+    public function fetchRawHistory(string $yahooSymbol, int $years = 2): array
     {
-        $symbol = $company->yahoo_symbol ?? $this->resolveYahooSymbol($company);
         $range = match (true) {
             $years >= 10 => '10y',
             $years >= 5 => '5y',
+            $years >= 2 => '2y',
             default => '1y',
         };
 
@@ -26,18 +28,18 @@ class YahooFinanceClient
             $response = Http::connectTimeout(config('market_screenr.http.connect_timeout'))
                 ->timeout(config('market_screenr.http.timeout'))
                 ->withHeaders(['User-Agent' => config('market_screenr.nse.user_agent')])
-                ->get(config('market_screenr.yahoo.base_url')."/{$symbol}", [
+                ->get(config('market_screenr.yahoo.base_url').'/'.rawurlencode($yahooSymbol), [
                     'interval' => '1d',
                     'range' => $range,
                 ]);
 
             if ($response->failed()) {
-                Log::warning('Yahoo history failed', ['symbol' => $symbol, 'status' => $response->status()]);
+                Log::warning('Yahoo history failed', ['symbol' => $yahooSymbol, 'status' => $response->status()]);
 
                 return [];
             }
         } catch (\Throwable $e) {
-            Log::warning('Yahoo history exception', ['symbol' => $symbol, 'error' => $e->getMessage()]);
+            Log::warning('Yahoo history exception', ['symbol' => $yahooSymbol, 'error' => $e->getMessage()]);
 
             return [];
         }
@@ -62,19 +64,56 @@ class YahooFinanceClient
     }
 
     /**
+     * @return array<int, array{date: string, open: float|null, high: float|null, low: float|null, close: float|null, volume: int|null}>
+     */
+    public function history(Company $company, int $years = 2): array
+    {
+        $symbol = $company->yahoo_symbol ?: $this->resolveYahooSymbol($company);
+        $bars = $this->fetchRawHistory($symbol, $years);
+
+        // Automatic BSE (.BO) fallback for BSE-only / SME Indian listings when .NS returns empty
+        if (empty($bars) && $company->market === 'IN' && str_ends_with($symbol, '.NS')) {
+            $bseSymbol = substr($symbol, 0, -3).'.BO';
+            $bars = $this->fetchRawHistory($bseSymbol, $years);
+            if (! empty($bars)) {
+                $company->update(['yahoo_symbol' => $bseSymbol]);
+            }
+        }
+
+        return $bars;
+    }
+
+    /**
      * Lightweight valuation snapshot from Yahoo chart meta (works on Cloud when NSE is blocked).
      *
      * @return array<string, float>
      */
     public function fetchValuationSnapshot(Company $company): array
     {
-        $symbol = $company->yahoo_symbol ?? $this->resolveYahooSymbol($company);
+        $symbol = $company->yahoo_symbol ?: $this->resolveYahooSymbol($company);
+        $snapshot = $this->fetchRawValuationSnapshot($symbol);
 
+        if (empty($snapshot) && $company->market === 'IN' && str_ends_with($symbol, '.NS')) {
+            $bseSymbol = substr($symbol, 0, -3).'.BO';
+            $snapshot = $this->fetchRawValuationSnapshot($bseSymbol);
+            if (! empty($snapshot)) {
+                $company->update(['yahoo_symbol' => $bseSymbol]);
+            }
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * @return array<string, float>
+     */
+    private function fetchRawValuationSnapshot(string $symbol): array
+    {
         try {
             $response = Http::connectTimeout(config('market_screenr.http.connect_timeout'))
                 ->timeout(config('market_screenr.http.timeout'))
                 ->withHeaders(['User-Agent' => config('market_screenr.nse.user_agent')])
-                ->get(config('market_screenr.yahoo.base_url')."/{$symbol}", [
+                ->get(config('market_screenr.yahoo.base_url').'/'.rawurlencode($symbol), [
                     'interval' => '1d',
                     'range' => '5d',
                 ]);
@@ -99,7 +138,7 @@ class YahooFinanceClient
         }
     }
 
-    public function syncPriceHistory(Company $company, int $years = 10): int
+    public function syncPriceHistory(Company $company, int $years = 2): int
     {
         $bars = $this->history($company, $years);
         $count = 0;

@@ -1,25 +1,24 @@
 <?php
 
 use App\Enums\ScoreComponent;
-use App\Models\ScreenerPreset;
 use App\Jobs\ComputeScreenerScoresJob;
+use App\Models\ScreenerPreset;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
 new #[Layout('components.layouts.app', ['title' => 'Score Weights'])] class extends Component
 {
     public ?int $presetId = null;
-    public string $name = 'MTF Default';
+    public string $name = 'India Default';
     public string $market = 'IN';
-    public bool $mtfOnly = true;
+    public bool $mtfOnly = false;
 
     /** @var array<string, int> */
     public array $weights = [];
 
     public function mount(): void
     {
-        $preset = ScreenerPreset::defaultPreset();
-        $this->loadPreset($preset);
+        $this->loadPreset(ScreenerPreset::defaultPreset());
     }
 
     public function loadPreset(ScreenerPreset $preset): void
@@ -35,7 +34,8 @@ new #[Layout('components.layouts.app', ['title' => 'Score Weights'])] class exte
     {
         $total = array_sum($this->weights);
         if ($total !== 100) {
-            $this->addError('weights', "Weights must sum to 100 (currently {$total})");
+            $this->addError('weights', "Weights must total 100% (currently {$total}%).");
+
             return;
         }
 
@@ -52,8 +52,7 @@ new #[Layout('components.layouts.app', ['title' => 'Score Weights'])] class exte
 
         $this->presetId = $preset->id;
         ComputeScreenerScoresJob::dispatch();
-
-        session()->flash('saved', 'Preset saved. Recomputing scores...');
+        session()->flash('saved', 'Weights saved and rank recomputation queued.');
     }
 
     public function with(): array
@@ -66,33 +65,38 @@ new #[Layout('components.layouts.app', ['title' => 'Score Weights'])] class exte
 };
 ?>
 
-<div class="max-w-2xl mx-auto space-y-6">
-        <div>
-            <h1 class="text-2xl font-bold">Score Weights</h1>
-            <p class="text-slate-400 text-sm mt-1">Assign weights to each scoring component. Must total 100%.</p>
+<div class="max-w-3xl space-y-6">
+    <div>
+        <h1>Score Weights</h1>
+        <p class="text-[14px] mt-1" style="color: var(--ink-secondary);">
+            Tune how each factor contributes to relative rankings across your synced universe. Weights must sum to 100%.
+        </p>
+    </div>
+
+    @if(session('saved'))
+        <div class="rounded-lg px-4 py-3 text-[14px] border" style="background-color: var(--positive-bg); border-color: var(--border-subtle); color: var(--positive);">
+            {{ session('saved') }}
         </div>
+    @endif
 
-        @if(session('saved'))
-            <div class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-lg px-4 py-3 text-sm">
-                {{ session('saved') }}
-            </div>
-        @endif
+    @error('weights')
+        <div class="rounded-lg px-4 py-3 text-[14px] border" style="background-color: var(--negative-bg); border-color: var(--border-subtle); color: var(--negative);">
+            {{ $message }}
+        </div>
+    @enderror
 
-        @error('weights')
-            <div class="bg-red-500/10 border border-red-500/30 text-red-400 rounded-lg px-4 py-3 text-sm">{{ $message }}</div>
-        @enderror
+    <div class="desk-panel p-6 space-y-6">
+        <label class="block space-y-1.5">
+            <span class="text-[13px] font-medium" style="color: var(--ink-secondary);">Preset name</span>
+            <input wire:model="name" class="desk-input w-full" />
+        </label>
 
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
-            <div>
-                <label class="block text-sm text-slate-400 mb-1">Preset Name</label>
-                <input wire:model="name" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
-            </div>
-
+        <div class="desk-divide-y">
             @foreach($components as $component)
-                <div>
-                    <div class="flex justify-between items-center mb-2">
-                        <label class="text-sm font-medium">{{ $component->label() }}</label>
-                        <span class="text-emerald-400 font-mono text-sm">{{ $weights[$component->value] ?? 0 }}%</span>
+                <div class="py-4 first:pt-0 last:pb-0 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <label class="text-[14px] font-medium" style="color: var(--ink-primary);">{{ $component->label() }}</label>
+                        <span class="text-[14px] font-medium num" style="color: var(--accent-primary);">{{ $weights[$component->value] ?? 0 }}%</span>
                     </div>
                     <input
                         type="range"
@@ -100,38 +104,20 @@ new #[Layout('components.layouts.app', ['title' => 'Score Weights'])] class exte
                         max="50"
                         step="5"
                         wire:model.live="weights.{{ $component->value }}"
-                        class="w-full accent-emerald-500"
+                        class="w-full accent-[#0F5132]"
                     />
-                    <p class="text-xs text-slate-500 mt-1">
-                        @php $metrics = $component->metrics(); @endphp
-                        Based on: {{ implode(', ', array_keys($metrics)) }}
+                    <p class="text-[13px]" style="color: var(--ink-muted);">
+                        Inputs: {{ implode(', ', array_keys($component->metrics())) }}
                     </p>
                 </div>
             @endforeach
+        </div>
 
-            <div class="flex items-center justify-between pt-4 border-t border-slate-800">
-                <div class="text-sm {{ $weightTotal === 100 ? 'text-emerald-400' : 'text-amber-400' }}">
-                    Total: {{ $weightTotal }}%
-                </div>
-                <button
-                    wire:click="save"
-                    class="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2 rounded-lg text-sm font-medium transition"
-                >
-                    Save & Recompute
-                </button>
+        <div class="flex items-center justify-between pt-4 border-t" style="border-color: var(--border-subtle);">
+            <div class="text-[14px] font-medium num" style="color: {{ $weightTotal === 100 ? 'var(--positive)' : 'var(--warning)' }};">
+                Total: {{ $weightTotal }}%
             </div>
+            <button type="button" wire:click="save" class="desk-btn-primary">Save &amp; recompute ranks</button>
         </div>
-
-        {{-- Component explanation --}}
-        <div class="bg-slate-900/50 border border-slate-800 rounded-xl p-6 space-y-4 text-sm text-slate-400">
-            <h3 class="text-white font-medium">How scoring works</h3>
-            <ul class="space-y-2 list-disc list-inside">
-                <li><strong class="text-slate-300">Business Quality</strong> — ROCE, ROE, low debt, promoter holding</li>
-                <li><strong class="text-slate-300">Sector Tailwind</strong> — Relative strength & revenue growth vs peers</li>
-                <li><strong class="text-slate-300">Valuation</strong> — Current P/E vs historical percentile ("Is it cheap?")</li>
-                <li><strong class="text-slate-300">Correction</strong> — Drawdown from ATH, price position in 10y range</li>
-                <li><strong class="text-slate-300">Momentum</strong> — Distance from 200 DMA, volume, delivery % (confirmation only)</li>
-                <li><strong class="text-slate-300">Results Quality</strong> — Profit/revenue CAGR, FCF, FII buying trend</li>
-            </ul>
-        </div>
+    </div>
 </div>

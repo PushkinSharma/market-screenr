@@ -35,6 +35,7 @@ class ScreenerEngine
         }
 
         $this->fillCrossSectionalValuationPercentiles($metrics);
+        $this->fillCrossSectionalRsRatings($metrics);
 
         $this->computeComponentRanks($metrics);
 
@@ -121,6 +122,38 @@ class ScreenerEngine
     }
 
     /**
+     * Rank true Relative Strength vs Nifty 500 across the active universe (1-99 IBD-style RS rating).
+     *
+     * @param  Collection<int, CompanyMetric>  $metrics
+     */
+    private function fillCrossSectionalRsRatings(Collection $metrics): void
+    {
+        $rawRs = $metrics->map(function (CompanyMetric $m) {
+            if ($m->rs_composite_score !== null) {
+                return (float) $m->rs_composite_score;
+            }
+
+            return $m->rs_52w !== null ? (float) $m->rs_52w : null;
+        });
+
+        $valid = $rawRs->filter(fn ($v) => $v !== null)->values();
+        if ($valid->count() < 2) {
+            return;
+        }
+
+        $ranked = $this->percentileRank($rawRs);
+
+        foreach ($metrics as $i => $metric) {
+            if ($ranked[$i] === null) {
+                continue;
+            }
+
+            $metric->rs_rating = round(max(1.0, min(99.0, $ranked[$i])), 1);
+            $metric->save();
+        }
+    }
+
+    /**
      * @param  Collection<int, CompanyMetric>  $metrics
      */
     private function computeComponentRanks(Collection $metrics): void
@@ -133,6 +166,9 @@ class ScreenerEngine
                 $values = [];
                 foreach ($underlyingMetrics as $field => $higherIsBetter) {
                     $val = $m->{$field};
+                    if ($val === null && $field === 'rs_composite_score') {
+                        $val = $m->rs_52w;
+                    }
                     if ($val !== null) {
                         $values[] = $higherIsBetter ? (float) $val : -(float) $val;
                     }

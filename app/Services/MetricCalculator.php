@@ -2,13 +2,17 @@
 
 namespace App\Services;
 
+use App\Models\BenchmarkPrice;
 use App\Models\Company;
 use App\Models\CompanyMetric;
 use App\Models\MetricHistory;
 use App\Models\PriceHistory;
+use App\Services\MarketData\BenchmarkSyncService;
 use App\Services\MarketData\NseArchiveClient;
 use App\Services\MarketData\YahooFinanceClient;
-use Carbon\Carbon;
+use App\Services\Technicals\StageSetupDetector;
+use App\Services\Technicals\TechnicalIndicatorCalculator;
+use App\Support\SqliteDateUpsert;
 use Illuminate\Support\Collection;
 
 class MetricCalculator
@@ -16,30 +20,70 @@ class MetricCalculator
     public function __construct(
         private YahooFinanceClient $yahoo,
         private NseArchiveClient $nseArchives,
+        private TechnicalIndicatorCalculator $technicals,
+        private StageSetupDetector $stageDetector,
+        private BenchmarkSyncService $benchmarks,
     ) {}
 
-    public function computeAndStore(Company $company): CompanyMetric
+    public function computeAndStore(Company $company, bool $includeNseArchive = true): CompanyMetric
     {
-        $this->nseArchives->syncLatestPriceHistory($company);
-        $this->yahoo->syncPriceHistory($company, config('market_screenr.sync.price_history_years'));
+        if ($includeNseArchive) {
+            $this->nseArchives->syncLatestPriceHistory($company);
+        }
 
+        $this->yahoo->syncPriceHistory($company, (int) config('market_screenr.sync.price_history_years', 2));
+
+        return $this->recomputeFromStoredPrices($company);
+    }
+
+    /**
+     * Fast price-only sync (Yahoo 2y history + technical indicators) without Screener.in scraping.
+     */
+    public function syncYahooAndCompute(Company $company, ?Collection $benchmarkPrices = null): CompanyMetric
+    {
+        $this->yahoo->syncPriceHistory($company, (int) config('market_screenr.sync.price_history_years', 2));
+
+        return $this->recomputeFromStoredPrices($company, $benchmarkPrices);
+    }
+
+    /**
+     * Recompute drawdown, technicals, true RS vs Nifty 500, and Stage-2 setup from stored PriceHistory.
+     *
+     * @param  Collection<int, BenchmarkPrice>|null  $benchmarkPrices
+     */
+    public function recomputeFromStoredPrices(Company $company, ?Collection $benchmarkPrices = null): CompanyMetric
+    {
         $prices = PriceHistory::query()
             ->where('company_id', $company->id)
             ->orderBy('trade_date')
             ->get();
 
+        $benchSeries = $benchmarkPrices ?? $this->benchmarks->series();
+
         $drawdown = $this->computeDrawdownMetrics($prices);
-        $momentum = $this->computeMomentumMetrics($prices);
+        $momentum = $this->technicals->calculate($prices, $benchSeries);
+        $setup = $this->stageDetector->detect(array_merge($drawdown, $momentum));
+
+        unset($momentum['_prior_20_high']);
+
         $valuationPercentile = $this->computeValuationPercentile($company);
 
-        $metric = CompanyMetric::query()->updateOrCreate(
-            ['company_id' => $company->id, 'as_of_date' => today()],
-            array_merge($drawdown, $momentum, [
-                'valuation_percentile' => $valuationPercentile,
-            ]),
-        );
+        $attrs = array_merge($drawdown, $momentum, $setup, [
+            'valuation_percentile' => $valuationPercentile,
+        ]);
 
-        $this->storePeHistory($company, $metric);
+        // Preserve previously synced valuation_percentile if own-history series isn't available yet
+        if ($valuationPercentile === null) {
+            unset($attrs['valuation_percentile']);
+        }
+
+        /** @var CompanyMetric $metric */
+        $metric = SqliteDateUpsert::updateOrCreate(
+            CompanyMetric::class,
+            ['company_id' => $company->id, 'as_of_date' => today()->toDateString()],
+            array_filter($attrs, fn ($v) => $v !== null),
+            'as_of_date',
+        );
 
         return $metric;
     }
@@ -64,19 +108,18 @@ class MetricCalculator
         $ath = (float) $prices->max('high');
         $atl = (float) $prices->min('low');
 
-        $pctBelowAth = $ath > 0 ? (($ath - $currentPrice) / $ath) * 100 : null;
-        $pctAboveAtl = $atl > 0 ? (($currentPrice - $atl) / $atl) * 100 : null;
+        $pctBelowAth = $ath > 0 ? round((($ath - $currentPrice) / $ath) * 100, 2) : null;
+        $pctAboveAtl = $atl > 0 ? round((($currentPrice - $atl) / $atl) * 100, 2) : null;
 
-        // Where current price sits in 10y range (0 = at ATL, 100 = at ATH)
         $range = $ath - $atl;
         $drawdownPercentile = $range > 0
-            ? (($currentPrice - $atl) / $range) * 100
+            ? round((($currentPrice - $atl) / $range) * 100, 2)
             : null;
 
         return [
             'current_price' => $currentPrice,
-            'week_52_high' => $week52High,
-            'week_52_low' => $week52Low,
+            'week_52_high' => (float) $week52High,
+            'week_52_low' => (float) $week52Low,
             'ath_price' => $ath,
             'atl_price' => $atl,
             'pct_below_ath' => $pctBelowAth,
@@ -86,49 +129,7 @@ class MetricCalculator
     }
 
     /**
-     * @param  Collection<int, PriceHistory>  $prices
-     * @return array<string, float|null>
-     */
-    private function computeMomentumMetrics(Collection $prices): array
-    {
-        if ($prices->count() < 200) {
-            return [];
-        }
-
-        $closes = $prices->pluck('close')->map(fn ($v) => (float) $v);
-        $volumes = $prices->pluck('volume')->map(fn ($v) => (int) ($v ?? 0));
-
-        $latest = $closes->last();
-        $dma50 = $closes->slice(-50)->avg();
-        $dma100 = $closes->slice(-100)->avg();
-        $dma200 = $closes->slice(-200)->avg();
-
-        $distanceFrom200 = $dma200 > 0
-            ? (($latest - $dma200) / $dma200) * 100
-            : null;
-
-        $avgVol20 = $volumes->slice(-20)->avg() ?: 1;
-        $latestVol = $volumes->last();
-        $volumeSpike = $latestVol / $avgVol20;
-
-        // 52w relative strength: stock return vs its own 52w low
-        $yearAgo = $closes->slice(-252)->first();
-        $rs52w = $yearAgo > 0 ? (($latest - $yearAgo) / $yearAgo) * 100 : null;
-
-        return [
-            'dma_50' => round($dma50, 4),
-            'dma_100' => round($dma100, 4),
-            'dma_200' => round($dma200, 4),
-            'distance_from_dma_200_pct' => $distanceFrom200,
-            'rs_52w' => $rs52w,
-            'volume_spike_ratio' => round($volumeSpike, 2),
-        ];
-    }
-
-    /**
      * Own-history P/E percentile: lower = cheaper vs this stock's past.
-     * Needs a real multi-year series — a single "today" point is useless and was
-     * previously producing 100% ("Very Expensive") for every name.
      */
     private function computeValuationPercentile(Company $company): ?float
     {
@@ -141,7 +142,6 @@ class MetricCalculator
             ->filter(fn ($v) => $v > 0)
             ->values();
 
-        // Need spread across time; ignore same-day point/daily snapshots.
         if ($peHistory->count() < 3) {
             return null;
         }
@@ -151,18 +151,9 @@ class MetricCalculator
             return null;
         }
 
-        // Fraction of historical P/Es strictly below current → low PE = low % = cheap.
         $below = $peHistory->filter(fn ($v) => $v < $currentPe)->count();
 
-        return ($below / $peHistory->count()) * 100;
-    }
-
-    private function storePeHistory(Company $company, CompanyMetric $metric): void
-    {
-        // Intentionally no-op for daily PE snapshots. Screener.in does not expose
-        // multi-year P/E history on the company page; cross-sectional ranking in
-        // ScreenerEngine fills valuation_percentile instead. Writing today's PE
-        // as history made every stock look "Very Expensive".
+        return round(($below / $peHistory->count()) * 100, 2);
     }
 
     /**

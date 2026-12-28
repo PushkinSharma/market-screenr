@@ -1,0 +1,54 @@
+{
+  "is_demo": true,
+  "concentration": {
+    "single_stock_family_warn_pct": 12.0,
+    "single_stock_family_critical_pct": 20.0,
+    "single_stock_member_critical_pct": 25.0,
+    "sector_family_warn_pct": 25.0,
+    "group_family_warn_pct": 20.0,
+    "amc_single_manager_warn_pct": 40.0
+  },
+  "technicals": {
+    "rsi_overbought": 70.0,
+    "rsi_oversold": 32.0,
+    "dma50_watch_pct": 2.0,
+    "vol_dryup_max": 0.72
+  },
+  "probation_triggers": [
+    {
+      "symbol": "RELIANCE",
+      "title": "Demo Concentration Trim Guardrail",
+      "deadline": "2027-06-30",
+      "zero_averaging_down": true,
+      "min_opm_pct": 14.0,
+      "min_cfo_to_ebitda_pct": 65.0,
+      "qualitative_checks": [
+        "Verify quarterly retail & telecom margin expansion",
+        "Trim single-stock weight below 20% post April 1"
+      ]
+    }
+  ],
+  "price_triggers": [
+    {
+      "symbol": "RELIANCE",
+      "direction": "above",
+      "price": 1650.0,
+      "action": "Accelerate staggered trim tranche"
+    }
+  ],
+  "tax_locks": [
+    {
+      "member_slug": "member_a",
+      "financial_year": "FY26-27",
+      "lock_until": "2027-03-31",
+      "max_equity_ltcg_inr": 0,
+      "reason": "Preserve Sec 112A LTCL offset against Sec 112 non-equity ETF LTCG."
+    }
+  ],
+  "alpha_goal": {
+    "year": 2027,
+    "target_min_inr": 300000,
+    "target_stretch_inr": 500000,
+    "benchmark_symbol": "^CRSLDX"
+  }
+}
