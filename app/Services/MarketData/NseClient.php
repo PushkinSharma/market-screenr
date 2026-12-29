@@ -108,6 +108,39 @@ class NseClient
     }
 
     /**
+     * Fetch upcoming NSE equity event calendar (board meetings, quarterly results, dividends).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function fetchEventCalendar(): array
+    {
+        try {
+            $this->warmSession();
+
+            $response = Http::withHeaders($this->headers())
+                ->connectTimeout(config('market_screenr.http.connect_timeout'))
+                ->timeout(config('market_screenr.http.timeout'))
+                ->get(config('market_screenr.nse.base_url').'/api/event-calendar', [
+                    'index' => 'equities',
+                ]);
+
+            if ($response->failed()) {
+                Log::info('NSE event calendar unavailable', ['status' => $response->status()]);
+
+                return [];
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : [];
+        } catch (\Throwable $e) {
+            Log::info('NSE event calendar exception', ['error' => $e->getMessage()]);
+
+            return [];
+        }
+    }
+
+    /**
      * @return array<int, string>
      */
     public function fetchMtfEligibleSymbols(): array

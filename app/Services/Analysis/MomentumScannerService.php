@@ -194,7 +194,7 @@ class MomentumScannerService
 
         $lower = strtolower((string) $i->title);
 
-        foreach (['trading window', 'esop', 'loss of share', 'duplicate share', 'newspaper', 'general updates', 'share price', 'stock price', 'market cap', 'live nse:'] as $noise) {
+        foreach (['trading window', 'esop', 'loss of share', 'duplicate share', 'newspaper', 'general updates', 'share price', 'stock price', 'market cap', 'option chain', 'seasonal returns', 'price to earnings forward', 'cyril amarchand', 'live nse:'] as $noise) {
             if (str_contains($lower, $noise)) {
                 return true;
             }

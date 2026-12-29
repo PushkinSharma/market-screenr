@@ -3,10 +3,12 @@
 namespace App\Providers;
 
 use App\Models\BenchmarkPrice;
+use App\Models\CandidateBrief;
 use App\Models\Company;
 use App\Models\CompanyMetric;
 use App\Models\Family\AlphaExperiment;
 use App\Models\Family\FamilyRule;
+use App\Services\Analysis\ActionAlertsService;
 use App\Services\Family\FamilyDatabaseManager;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
@@ -25,6 +27,8 @@ class AppServiceProvider extends ServiceProvider
             $navSearch = [];
             $navBenchmark = null;
             $navScreenerCount = 0;
+            $navCandidatesEnterCount = 0;
+            $navAlertsCount = 0;
             $navFamily = [
                 'enabled' => (bool) config('market_screenr.family.enabled'),
                 'is_demo' => false,
@@ -52,6 +56,17 @@ class AppServiceProvider extends ServiceProvider
                         $navScreenerCount = (int) CompanyMetric::query()
                             ->selectRaw('count(distinct company_id) as agg')
                             ->value('agg');
+                    }
+
+                    if (Schema::hasTable('candidate_briefs')) {
+                        $navCandidatesEnterCount = CandidateBrief::query()
+                            ->where('is_active', true)
+                            ->whereIn('verdict', ['enter', 'buy_on_dip'])
+                            ->count();
+                    }
+
+                    if (Schema::hasTable('corporate_events')) {
+                        $navAlertsCount = app(ActionAlertsService::class)->sidebarBadgeCount();
                     }
                 }
 
@@ -122,6 +137,8 @@ class AppServiceProvider extends ServiceProvider
                 'navSearch' => $navSearch,
                 'navBenchmark' => $navBenchmark,
                 'navScreenerCount' => $navScreenerCount,
+                'navCandidatesEnterCount' => $navCandidatesEnterCount,
+                'navAlertsCount' => $navAlertsCount,
                 'navFamily' => $navFamily,
             ]);
         });
