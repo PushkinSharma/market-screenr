@@ -3,6 +3,7 @@
 use App\Models\CandidateBrief;
 use App\Models\Family\FamilyMember;
 use App\Services\Analysis\CandidateShortlistService;
+use App\Services\Analysis\DisciplineGateService;
 use App\Services\Family\AlphaLedgerService;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Layout;
@@ -11,9 +12,11 @@ use Livewire\Component;
 
 new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class extends Component {
     public float $tacticalBudgetInr = 1000000;
+    public float $maxRiskPct = 1.0;
     public string $verdictFilter = 'all';
     public bool $excludeHeld = true;
     public bool $actionableOnly = false;
+    public bool $passingRulesOnly = false;
 
     // 1-click "Enter in Alpha Lab" modal state
     public bool $showEntryModal = false;
@@ -28,6 +31,9 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
     public string $entryCatalyst = '';
     public string $entryStatus = 'open';
     public string $entryBroker = 'zerodha';
+    /** @var array<int, string> */
+    public array $entryGateWarnings = [];
+    public ?float $entryDisciplinedMax = null;
     public string $flashMessage = '';
 
     public function mount(): void
@@ -42,30 +48,50 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         $this->verdictFilter = $verdict;
     }
 
-    public function openEntryModal(int $briefId): void
+    public function openEntryModal(int $briefId, DisciplineGateService $gates): void
     {
         $brief = CandidateBrief::query()->with('company.latestMetric')->find($briefId);
         if (! $brief) {
             return;
         }
 
-        $livePrice = $brief->company?->latestMetric?->current_price !== null
-            ? (float) $brief->company->latestMetric->current_price
+        $m = $brief->company?->latestMetric;
+        $livePrice = $m?->current_price !== null
+            ? (float) $m->current_price
             : (float) ($brief->buy_zone_high ?? $brief->buy_zone_low ?? 0);
+        $stopLoss = $brief->stop_loss ?? ($m?->dma_50 ? round((float) $m->dma_50, 2) : null);
 
-        $budget = max(50000.0, (float) $this->tacticalBudgetInr);
-        $suggestedAmt = $brief->suggested_amount_inr
-            ?? ($brief->suggested_allocation_pct ? round(($budget * ($brief->suggested_allocation_pct / 100.0)) / 1000.0) * 1000.0 : 100000.0);
+        $gate = $gates->evaluate([
+            'live_price' => $livePrice,
+            'stop_loss' => $stopLoss,
+            'target_price' => $brief->target_price,
+            'dma_50' => $m?->dma_50,
+            'dma_200' => $m?->dma_200,
+            'rsi_14' => $m?->rsi_14,
+            'forensic_score' => $m?->forensic_score,
+            'verdict' => $brief->verdict,
+            'budget_inr' => (float) $this->tacticalBudgetInr,
+            'max_risk_pct' => (float) $this->maxRiskPct,
+        ]);
+
+        // If gated by Anti-Chase / R:R, pre-fill as a Watchlist limit order at the disciplined entry ceiling
+        $defaultEntryPrice = (! $gate['passes_all'] && $gate['disciplined_entry_max'] !== null && $gate['disciplined_entry_max'] < $livePrice)
+            ? (float) $gate['disciplined_entry_max']
+            : round($livePrice, 2);
+
+        $defaultQty = $gate['risk_sized_qty'] ?: ($defaultEntryPrice > 0 ? max(1, (int) floor(100000 / $defaultEntryPrice)) : 1);
 
         $this->entrySymbol = strtoupper($brief->symbol);
         $this->entryName = $brief->company?->name ?: $brief->symbol;
-        $this->entryPrice = round($livePrice, 2);
-        $this->entryQty = $livePrice > 0 ? max(1, (int) floor($suggestedAmt / $livePrice)) : 1;
-        $this->entryStopLoss = $brief->stop_loss ?? ($brief->company?->latestMetric?->dma_50 ? round((float) $brief->company->latestMetric->dma_50, 2) : null);
+        $this->entryPrice = $defaultEntryPrice;
+        $this->entryQty = $defaultQty;
+        $this->entryStopLoss = $stopLoss;
         $this->entryTarget = $brief->target_price;
         $this->entryThesis = $brief->opinion_summary;
         $this->entryCatalyst = $brief->next_event_label ?: mb_substr($brief->why_now, 0, 140);
-        $this->entryStatus = $brief->verdict === 'enter' ? 'open' : 'watchlist';
+        $this->entryStatus = $gate['passes_all'] && $brief->verdict === 'enter' ? 'open' : 'watchlist';
+        $this->entryGateWarnings = $gate['failed_reasons'];
+        $this->entryDisciplinedMax = $gate['disciplined_entry_max'];
         $this->showEntryModal = true;
     }
 
@@ -103,7 +129,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
             $this->entrySymbol,
             $this->entryQty,
             number_format($this->entryPrice, 1),
-            $this->entryStatus === 'open' ? 'an Open Position' : 'Watchlist',
+            $this->entryStatus === 'open' ? 'an Open Position' : 'Watchlist Limit Order',
         );
     }
 
@@ -120,6 +146,8 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                 excludeHeld: $this->excludeHeld,
                 verdictFilter: $this->verdictFilter,
                 actionableOnly: $this->actionableOnly,
+                maxRiskPct: (float) $this->maxRiskPct,
+                passingRulesOnly: $this->passingRulesOnly,
             ),
             'familyEnabled' => (bool) config('market_screenr.family.enabled'),
             'members' => $members,
@@ -128,18 +156,18 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
 }; ?>
 
 <div class="space-y-6">
-    {{-- Page Header & Tactical Budget Control --}}
-    <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    {{-- Page Header & Fixed-Risk Budget Controls --}}
+    <div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
         <div class="space-y-1 min-w-0">
             <h1>Candidate Shortlist</h1>
             <p class="text-[14px]" style="color: var(--ink-secondary);">
-                Plain-English business opinions, enter-or-pass verdicts, and exact rupee sizing powered by Antigravity.
+                Bucket B (2027 Momentum Sleeve): plain-English business opinions gated by anti-chase, 2.5:1 R:R, and fixed-risk sizing.
             </p>
         </div>
 
         <div class="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
             <label class="flex items-center gap-2 px-3 h-9 rounded-lg border bg-white" style="border-color: var(--border-subtle);">
-                <span class="text-[13px] whitespace-nowrap" style="color: var(--ink-secondary);">2027 Budget</span>
+                <span class="text-[13px] whitespace-nowrap" style="color: var(--ink-secondary);">Budget</span>
                 <span class="text-[13px] font-medium" style="color: var(--ink-muted);">₹</span>
                 <input
                     type="number"
@@ -148,9 +176,20 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                     wire:model.live.debounce.300ms="tacticalBudgetInr"
                     class="w-24 text-[14px] font-medium num bg-transparent outline-none text-right"
                     style="color: var(--ink-primary);"
-                    aria-label="2027 Momentum Budget in INR"
+                    aria-label="Momentum Budget in INR"
                 />
             </label>
+
+            <label class="flex items-center gap-2 px-3 h-9 rounded-lg border bg-white" style="border-color: var(--border-subtle);" title="Maximum % of momentum budget allowed to be lost if stop-loss hits">
+                <span class="text-[13px] whitespace-nowrap" style="color: var(--ink-secondary);">Max risk / trade</span>
+                <select wire:model.live="maxRiskPct" class="text-[14px] font-medium num bg-transparent outline-none cursor-pointer" style="color: var(--ink-primary);">
+                    <option value="0.5">0.5%</option>
+                    <option value="1">1.0%</option>
+                    <option value="1.5">1.5%</option>
+                    <option value="2">2.0%</option>
+                </select>
+            </label>
+
             <a href="{{ route('alerts') }}" class="desk-btn-secondary whitespace-nowrap">
                 Next 14 Days
             </a>
@@ -170,32 +209,32 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
     {{-- Calm 4-Metric Summary Strip --}}
     <section class="desk-panel grid grid-cols-2 lg:grid-cols-4 desk-divide-lg-x">
         <div class="p-4 sm:p-5">
-            <div class="text-[13px]" style="color: var(--ink-secondary);">Ready to Enter Now</div>
+            <div class="text-[13px]" style="color: var(--ink-secondary);">Pass All 5 Rules Today</div>
             <div class="mt-1 text-[26px] font-medium num leading-tight" style="color: var(--positive);">
-                {{ $data['counts']['enter'] }}
+                {{ $data['counts']['passes_rules'] }}
             </div>
             <div class="mt-1 text-[13px]" style="color: var(--ink-muted);">
-                {{ $data['counts']['actionable_now'] }} inside buy zone today
+                {{ $data['counts']['actionable_now'] }} ready inside buy zone
             </div>
         </div>
 
         <div class="p-4 sm:p-5">
-            <div class="text-[13px]" style="color: var(--ink-secondary);">Buy on Dip</div>
+            <div class="text-[13px]" style="color: var(--ink-secondary);">Wait for Pullback</div>
             <div class="mt-1 text-[26px] font-medium num leading-tight" style="color: var(--warning);">
-                {{ $data['counts']['buy_on_dip'] }}
+                {{ max(0, ($data['counts']['enter'] + $data['counts']['buy_on_dip']) - $data['counts']['actionable_now']) }}
             </div>
             <div class="mt-1 text-[13px]" style="color: var(--ink-muted);">
-                Good business, wait for pullback
+                Good business · anti-chase gated
             </div>
         </div>
 
         <div class="p-4 sm:p-5">
-            <div class="text-[13px]" style="color: var(--ink-secondary);">Planned Allocation</div>
+            <div class="text-[13px]" style="color: var(--ink-secondary);">Max Risk Per Trade</div>
             <div class="mt-1 text-[26px] font-medium num leading-tight" style="color: var(--ink-primary);">
-                ₹{{ number_format($data['planned_deployment_inr'] / 100000, 2) }} L
+                ₹{{ number_format($data['max_loss_per_trade_inr'], 0) }}
             </div>
-            <div class="mt-1 text-[13px]" style="color: var(--ink-muted);">
-                of ₹{{ number_format($data['budget_inr'] / 100000, 1) }} L tactical budget
+            <div class="mt-1 text-[13px] num" style="color: var(--ink-muted);">
+                {{ number_format($data['max_risk_pct'], 1) }}% of ₹{{ number_format($data['budget_inr'] / 100000, 1) }} L · 15% pos cap
             </div>
         </div>
 
@@ -232,8 +271,12 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
 
         <div class="flex flex-wrap items-center gap-4 text-[13px]" style="color: var(--ink-secondary);">
             <label class="inline-flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" wire:model.live="passingRulesOnly" class="rounded accent-[#0F5132]" />
+                <span>Passes all 5 rules</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" wire:model.live="actionableOnly" class="rounded accent-[#0F5132]" />
-                <span>In buy zone only</span>
+                <span>Ready now only</span>
             </label>
             <label class="inline-flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" wire:model.live="excludeHeld" class="rounded accent-[#0F5132]" />
@@ -247,7 +290,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         <div class="desk-panel p-8 text-center space-y-2">
             <h2>No candidates match this filter</h2>
             <p class="text-[14px] max-w-lg mx-auto" style="color: var(--ink-secondary);">
-                Switch filters above, or ask Antigravity to research fresh stocks from the Momentum Scanner and save plain-English dossiers via <code class="px-1.5 py-0.5 rounded text-[13px]" style="background-color: var(--bg-subtle);">php artisan agy:save-candidate</code>.
+                That is discipline working as intended — never force entries when stocks are extended or below 2.5:1 R:R. Uncheck a filter above to see upcoming limit-order dip levels.
             </p>
         </div>
     @else
@@ -263,8 +306,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
 
                     $zoneColor = match ($c['zone_status']) {
                         'in_zone' => 'var(--positive)',
-                        'near_zone' => 'var(--info)',
-                        'below_stop', 'avoid' => 'var(--negative)',
+                        'below_stop', 'blocked', 'avoid' => 'var(--negative)',
                         default => 'var(--warning)',
                     };
                 @endphp
@@ -359,11 +401,31 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                         </div>
                     </div>
 
-                    {{-- Concrete Execution & Sizing Strip --}}
+                    {{-- 5-Point Discipline Rulebook Gate Strip --}}
+                    <div class="px-5 sm:px-6 py-3 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-[12px]" style="background-color: #FAFBF9; border-color: var(--border-subtle);">
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                            <span class="font-medium" style="color: var(--ink-secondary);">Rulebook ({{ $c['gate']['passed_count'] }}/{{ $c['gate']['total_checks'] }}):</span>
+                            @foreach($c['gate']['checks'] as $chk)
+                                <span class="inline-flex items-center gap-1 num" style="color: {{ $chk['pass'] ? 'var(--positive)' : 'var(--negative)' }};" title="{{ $chk['detail'] }}">
+                                    <span>{{ $chk['pass'] ? '✓' : '✕' }}</span>
+                                    <span class="font-medium">{{ $chk['label'] }}</span>
+                                    <span style="color: var(--ink-muted);">({{ $chk['detail'] }})</span>
+                                </span>
+                            @endforeach
+                        </div>
+
+                        @if(! $c['passes_all_gates'] && $c['verdict'] !== 'avoid' && $c['disciplined_entry_max'] && $c['live_price'] && $c['disciplined_entry_max'] < $c['live_price'])
+                            <div class="font-medium num shrink-0" style="color: var(--warning);">
+                                Disciplined limit entry: ≤ ₹{{ number_format($c['disciplined_entry_max'], 0) }}
+                            </div>
+                        @endif
+                    </div>
+
+                    {{-- Concrete Execution & Fixed-Risk Sizing Strip --}}
                     <div class="px-5 sm:px-6 py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4" style="background-color: var(--bg-surface);">
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-6 flex-1">
                             <div>
-                                <div class="text-[12px]" style="color: var(--ink-muted);">How much to invest</div>
+                                <div class="text-[12px]" style="color: var(--ink-muted);">Risk-sized investment</div>
                                 @if($c['verdict'] === 'avoid')
                                     <div class="mt-0.5 text-[15px] font-medium" style="color: var(--ink-secondary);">₹0 (Pass)</div>
                                 @elseif($c['suggested_amount_inr'])
@@ -371,23 +433,25 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                                         ₹{{ number_format($c['suggested_amount_inr'], 0) }}
                                     </div>
                                     <div class="text-[12px] num whitespace-nowrap" style="color: var(--ink-secondary);">
-                                        {{ $c['suggested_allocation_pct'] ? number_format($c['suggested_allocation_pct'], 0).'%' : '' }}{{ $c['suggested_qty'] ? ' · ~'.$c['suggested_qty'].' shares' : '' }}
+                                        {{ $c['suggested_allocation_pct'] ? number_format($c['suggested_allocation_pct'], 0).'%' : '' }}{{ $c['suggested_qty'] ? ' · '.$c['suggested_qty'].' shares' : '' }}
                                     </div>
                                 @else
-                                    <div class="mt-0.5 text-[15px]" style="color: var(--ink-secondary);">Watch only</div>
+                                    <div class="mt-0.5 text-[15px]" style="color: var(--ink-secondary);">Wait for setup</div>
                                 @endif
                             </div>
 
                             <div>
-                                <div class="text-[12px]" style="color: var(--ink-muted);">Ideal buy zone</div>
-                                <div class="mt-0.5 text-[15px] font-medium num" style="color: var(--ink-primary);">
-                                    @if($c['buy_zone_low'] && $c['buy_zone_high'])
-                                        ₹{{ number_format($c['buy_zone_low'], 0) }} – ₹{{ number_format($c['buy_zone_high'], 0) }}
+                                <div class="text-[12px]" style="color: var(--ink-muted);">Risk : Reward</div>
+                                <div class="mt-0.5 text-[15px] font-medium num" style="color: {{ ($c['rr_ratio'] ?? 0) >= 2.5 ? 'var(--positive)' : (($c['rr_ratio'] ?? 0) >= 1.8 ? 'var(--warning)' : 'var(--negative)') }};">
+                                    {{ $c['rr_ratio'] !== null ? number_format($c['rr_ratio'], 1).' : 1' : '—' }}
+                                </div>
+                                <div class="text-[12px] num whitespace-nowrap" style="color: var(--ink-secondary);">
+                                    @if($c['target_price'])
+                                        Target ₹{{ number_format($c['target_price'], 0) }}{{ $c['upside_pct'] ? ' (+'.number_format($c['upside_pct'], 0).'%)' : '' }}
                                     @else
-                                        —
+                                        {{ $c['horizon'] }}
                                     @endif
                                 </div>
-                                <div class="text-[12px]" style="color: var(--ink-secondary);">{{ $c['horizon'] }}</div>
                             </div>
 
                             <div>
@@ -395,9 +459,9 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                                 <div class="mt-0.5 text-[15px] font-medium num" style="color: var(--negative);">
                                     {{ $c['stop_loss'] ? '₹'.number_format($c['stop_loss'], 0) : '—' }}
                                 </div>
-                                <div class="text-[12px] num" style="color: var(--ink-secondary);">
+                                <div class="text-[12px] num whitespace-nowrap" style="color: var(--ink-secondary);">
                                     @if($c['downside_risk_pct'] !== null)
-                                        -{{ number_format($c['downside_risk_pct'], 1) }}% max risk{{ $c['rupee_at_risk'] ? ' (₹'.number_format($c['rupee_at_risk']).')' : '' }}
+                                        -{{ number_format($c['downside_risk_pct'], 1) }}%{{ $c['rupee_at_risk'] ? ' · ₹'.number_format($c['rupee_at_risk']).' risk' : '' }}
                                     @else
                                         50-day trend stop
                                     @endif
@@ -434,9 +498,9 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                                 <button
                                     type="button"
                                     wire:click="openEntryModal({{ $c['id'] }})"
-                                    class="desk-btn-primary"
+                                    class="{{ $c['is_actionable_now'] ? 'desk-btn-primary' : 'desk-btn-secondary' }}"
                                 >
-                                    Enter in Alpha Lab
+                                    {{ $c['is_actionable_now'] ? 'Enter in Alpha Lab' : 'Set Limit Watch' }}
                                 </button>
                             @endif
                         </div>
@@ -462,12 +526,12 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                             <div class="font-medium num mt-0.5">{{ $c['metrics']['forensic_score'] !== null ? number_format($c['metrics']['forensic_score'], 1).' / 10' : 'Pending' }}</div>
                         </div>
                         <div>
-                            <div style="color: var(--ink-muted);">Market strength rank</div>
-                            <div class="font-medium num mt-0.5">{{ $c['metrics']['rs_rating'] !== null ? 'Top '.max(1, 100 - (int) $c['metrics']['rs_rating']).'%' : '—' }}</div>
-                        </div>
-                        <div>
                             <div style="color: var(--ink-muted);">50-day average</div>
                             <div class="font-medium num mt-0.5">{{ $c['metrics']['dma_50'] !== null ? '₹'.number_format($c['metrics']['dma_50'], 0) : '—' }}</div>
+                        </div>
+                        <div>
+                            <div style="color: var(--ink-muted);">200-day average</div>
+                            <div class="font-medium num mt-0.5">{{ $c['metrics']['dma_200'] !== null ? '₹'.number_format($c['metrics']['dma_200'], 0) : '—' }}</div>
                         </div>
                         <div>
                             <div style="color: var(--ink-muted);">Chart pattern</div>
@@ -535,7 +599,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         </section>
     @endif
 
-    {{-- 1-Click Log Entry into Alpha Lab Modal --}}
+    {{-- 1-Click Log Entry into Alpha Lab Modal (With Pre-Trade Rulebook Guard) --}}
     @if($showEntryModal)
         <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 backdrop-blur-[2px]">
             <div class="w-full max-w-lg desk-panel shadow-2xl overflow-hidden">
@@ -548,6 +612,20 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                 </div>
 
                 <form wire:submit="saveAlphaEntry" class="p-5 space-y-4">
+                    @if(! empty($entryGateWarnings))
+                        <div class="px-3.5 py-3 rounded-lg text-[13px] space-y-1" style="background-color: var(--warning-bg); color: var(--warning);">
+                            <div class="font-medium">Anti-Chase / R:R Guard Active</div>
+                            <div>{{ implode(' · ', $entryGateWarnings) }}</div>
+                            @if($entryDisciplinedMax)
+                                <div>Pre-filled as a <strong>Watchlist Limit Order</strong> at ₹{{ number_format($entryDisciplinedMax, 0) }} so you don't chase at market.</div>
+                            @endif
+                        </div>
+                    @else
+                        <div class="px-3.5 py-2.5 rounded-lg text-[13px] font-medium" style="background-color: var(--positive-bg); color: var(--positive);">
+                            ✓ Passes all 5 momentum discipline rules at current price.
+                        </div>
+                    @endif
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                             <label class="block text-[13px] mb-1" style="color: var(--ink-secondary);">Account / PAN</label>
@@ -561,7 +639,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                             <label class="block text-[13px] mb-1" style="color: var(--ink-secondary);">Track as</label>
                             <select wire:model="entryStatus" class="desk-input w-full">
                                 <option value="open">Open Position (Bought)</option>
-                                <option value="watchlist">Watchlist (Waiting for fill)</option>
+                                <option value="watchlist">Watchlist (Limit Order)</option>
                             </select>
                         </div>
                     </div>
@@ -577,13 +655,19 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                         </div>
                         <div>
                             <label class="block text-[13px] mb-1" style="color: var(--ink-secondary);">Stop-loss (₹)</label>
-                            <input type="number" step="0.05" wire:model="entryStopLoss" class="desk-input w-full num" />
+                            <input type="number" step="0.05" wire:model.live="entryStopLoss" class="desk-input w-full num" />
                         </div>
                     </div>
 
+                    @php
+                        $modalInvested = (float) $entryPrice * (int) $entryQty;
+                        $modalRisk = ($entryStopLoss && $entryPrice > $entryStopLoss)
+                            ? ((float) $entryPrice - (float) $entryStopLoss) * (int) $entryQty
+                            : 0;
+                    @endphp
                     <div class="px-3.5 py-2.5 rounded-lg text-[13px] flex items-center justify-between num" style="background-color: var(--bg-subtle); color: var(--ink-primary);">
-                        <span>Total investment</span>
-                        <span class="font-medium">₹{{ number_format((float) $entryPrice * (int) $entryQty, 0) }}</span>
+                        <span>Investment: <strong class="font-medium">₹{{ number_format($modalInvested, 0) }}</strong></span>
+                        <span>Max risk @ stop: <strong class="font-medium" style="color: var(--negative);">₹{{ number_format($modalRisk, 0) }}</strong></span>
                     </div>
 
                     <div>
