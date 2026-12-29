@@ -63,11 +63,13 @@ class ShareNewsClient
      */
     public function fetchGoogleNewsRss(Company $company, int $days = 14, int $maxItems = 6): array
     {
-        $term = ($company->name && strtoupper($company->name) !== strtoupper($company->symbol))
-            ? "\"{$company->name}\" OR {$company->symbol}"
-            : $company->symbol;
+        // Use full company name when available (prevents short ticker collisions like CAMS/BSE/IDEA)
+        $hasProperName = $company->name && strtoupper(trim($company->name)) !== strtoupper(trim($company->symbol));
+        $term = $hasProperName
+            ? "\"{$company->name}\""
+            : "\"{$company->symbol}\" India stock";
 
-        $query = "({$term}) (earnings OR results OR order OR contract OR expansion OR capex OR guidance OR brokerage OR profit OR acquisition) -\"share price\" -\"stock price\" -\"market cap\" when:{$days}d";
+        $query = "({$term}) (earnings OR results OR order OR contract OR expansion OR capex OR guidance OR brokerage OR profit OR acquisition) -\"share price\" -\"stock price\" -\"market cap\" -\"option chain\" -\"seasonal returns\" when:{$days}d";
         $url = 'https://news.google.com/rss/search?'.http_build_query([
             'q' => $query,
             'hl' => 'en-IN',
@@ -140,11 +142,15 @@ class ShareNewsClient
             $titleClean = trim($rawTitle);
             $lowerTitle = strtolower($titleClean);
 
-            // Drop SEO price-quote / chart pages that carry zero news signal
+            // Drop SEO price-quote / option-chain / chart pages that carry zero news signal
             if ($titleClean === ''
                 || str_contains($lowerTitle, 'share price')
                 || str_contains($lowerTitle, 'stock price')
                 || str_contains($lowerTitle, 'market cap')
+                || str_contains($lowerTitle, 'option chain')
+                || str_contains($lowerTitle, 'seasonal returns')
+                || str_contains($lowerTitle, 'price to earnings forward')
+                || str_contains($lowerTitle, 'cyril amarchand')
                 || str_contains($lowerTitle, 'live nse:')
                 || str_contains($lowerTitle, 'live bse:')) {
                 continue;

@@ -65,6 +65,16 @@ class Company extends Model
         return $this->hasMany(ScreenerScore::class);
     }
 
+    public function candidateBrief(): HasOne
+    {
+        return $this->hasOne(CandidateBrief::class);
+    }
+
+    public function corporateEvents(): HasMany
+    {
+        return $this->hasMany(CorporateEvent::class);
+    }
+
     public function displaySymbol(): string
     {
         return "{$this->symbol}.{$this->exchange}";

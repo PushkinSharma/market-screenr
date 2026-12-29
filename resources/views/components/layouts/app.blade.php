@@ -71,7 +71,7 @@
         >
             {{-- Masthead Wordmark --}}
             <div class="h-14 px-5 flex items-center justify-between border-b" style="border-color: var(--border-subtle);">
-                <a href="{{ $familyEnabled ? route('family.dashboard') : route('screener') }}" class="flex items-center gap-2.5">
+                <a href="{{ route('alerts') }}" class="flex items-center gap-2.5">
                     <img src="{{ asset('favicon.svg') }}" alt="" class="w-7 h-7 rounded-md shrink-0" />
                     <span class="text-[16px] font-semibold tracking-tight" style="font-family: var(--font-display); color: var(--ink-primary);">
                         Market Screenr
@@ -98,10 +98,46 @@
 
             {{-- Primary Navigation Groups --}}
             <nav class="flex-1 overflow-y-auto px-3 py-2 space-y-6">
-                @if($familyEnabled)
-                    <div class="space-y-1">
-                        <div class="px-2.5 pb-1 text-[13px] font-medium" style="color: var(--ink-muted);">Family office</div>
+                <div class="space-y-1">
+                    <div class="px-2.5 pb-1 text-[13px] font-medium" style="color: var(--ink-muted);">Daily desk</div>
 
+                    <a
+                        href="{{ route('alerts') }}"
+                        @class([
+                            'flex items-center justify-between px-2.5 py-2 rounded-lg text-[14px] font-medium transition-colors',
+                            'bg-white shadow-[0_1px_2px_rgba(17,20,24,0.06)]' => $routeName === 'alerts',
+                            'hover:bg-black/[0.04]' => $routeName !== 'alerts',
+                        ])
+                        style="color: {{ $routeName === 'alerts' ? 'var(--accent-primary)' : 'var(--ink-primary)' }};"
+                    >
+                        <span class="flex items-center gap-2.5">
+                            <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+                            Next 14 Days
+                        </span>
+                        @if(($navAlertsCount ?? 0) > 0)
+                            <span class="text-[12px] px-1.5 py-0.5 rounded num font-medium" style="background-color: var(--warning-bg); color: var(--warning);">{{ $navAlertsCount }}</span>
+                        @endif
+                    </a>
+
+                    <a
+                        href="{{ route('candidates') }}"
+                        @class([
+                            'flex items-center justify-between px-2.5 py-2 rounded-lg text-[14px] font-medium transition-colors',
+                            'bg-white shadow-[0_1px_2px_rgba(17,20,24,0.06)]' => $routeName === 'candidates',
+                            'hover:bg-black/[0.04]' => $routeName !== 'candidates',
+                        ])
+                        style="color: {{ $routeName === 'candidates' ? 'var(--accent-primary)' : 'var(--ink-primary)' }};"
+                    >
+                        <span class="flex items-center gap-2.5">
+                            <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                            Candidate Shortlist
+                        </span>
+                        @if(($navCandidatesEnterCount ?? 0) > 0)
+                            <span class="text-[12px] px-1.5 py-0.5 rounded num font-medium" style="background-color: var(--positive-bg); color: var(--positive);">{{ $navCandidatesEnterCount }}</span>
+                        @endif
+                    </a>
+
+                    @if($familyEnabled)
                         <a
                             href="{{ route('family.dashboard') }}"
                             @class([
@@ -156,11 +192,11 @@
                                 @endif
                             </a>
                         @endif
-                    </div>
-                @endif
+                    @endif
+                </div>
 
                 <div class="space-y-1">
-                    <div class="px-2.5 pb-1 text-[13px] font-medium" style="color: var(--ink-muted);">Market research</div>
+                    <div class="px-2.5 pb-1 text-[13px] font-medium" style="color: var(--ink-muted);">Quant tools</div>
 
                     <a
                         href="{{ route('momentum') }}"
@@ -173,7 +209,7 @@
                     >
                         <span class="flex items-center gap-2.5">
                             <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M3 17l6-6 4 4 8-8m0 0h-5m5 0v5"/></svg>
-                            Momentum &amp; Sectors
+                            Momentum Scanner
                         </span>
                     </a>
 
@@ -270,17 +306,21 @@
                         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
                     </button>
                     <div class="text-[13px] truncate" style="color: var(--ink-secondary);">
-                        @if(str_starts_with($routeName, 'family.'))
-                            <span>Family office</span>
+                        @if(in_array($routeName, ['alerts', 'candidates'], true))
+                            <span>Daily desk</span>
+                            <span class="mx-1.5" style="color: var(--border-strong);">/</span>
+                            <span class="font-medium" style="color: var(--ink-primary);">{{ $title ?? 'Overview' }}</span>
+                        @elseif(str_starts_with($routeName, 'family.'))
+                            <span>Daily desk</span>
                             <span class="mx-1.5" style="color: var(--border-strong);">/</span>
                             <span class="font-medium" style="color: var(--ink-primary);">{{ $title ?? 'Overview' }}</span>
                         @elseif($routeName === 'company')
                             @php $routeCompany = request()->route('company'); @endphp
-                            <a href="{{ route('screener') }}" class="hover:underline">India Screener</a>
+                            <a href="{{ route('candidates') }}" class="hover:underline">Candidate Shortlist</a>
                             <span class="mx-1.5" style="color: var(--border-strong);">/</span>
                             <span class="font-medium" style="color: var(--ink-primary);">{{ is_object($routeCompany) ? $routeCompany->symbol : ($title ?? 'Company') }}</span>
                         @else
-                            <span>Market research</span>
+                            <span>Quant tools</span>
                             <span class="mx-1.5" style="color: var(--border-strong);">/</span>
                             <span class="font-medium" style="color: var(--ink-primary);">{{ $title ?? 'India Screener' }}</span>
                         @endif
