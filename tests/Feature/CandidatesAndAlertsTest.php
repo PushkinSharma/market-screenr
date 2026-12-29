@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\CompanyMetric;
 use App\Models\CorporateEvent;
 use App\Services\Analysis\ActionAlertsService;
+use App\Services\Analysis\DisciplineGateService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -36,7 +37,9 @@ class CandidatesAndAlertsTest extends TestCase
             'company_id' => $company->id,
             'as_of_date' => today()->toDateString(),
             'current_price' => 1000.0,
-            'dma_50' => 940.0,
+            'dma_50' => 950.0,
+            'dma_200' => 880.0,
+            'rsi_14' => 58.0,
             'rs_rating' => 92.0,
             'forensic_score' => 9.0,
             'setup_stage' => 'pullback_at_support',
@@ -54,6 +57,7 @@ class CandidatesAndAlertsTest extends TestCase
             'buy_zone_low' => 980.0,
             'buy_zone_high' => 1020.0,
             'stop_loss' => 940.0,
+            'target_price' => 1180.0,
             'suggested_allocation_pct' => 15.0,
             'horizon' => '6–12 months',
             'next_event_date' => today()->addDays(6)->toDateString(),
@@ -66,10 +70,71 @@ class CandidatesAndAlertsTest extends TestCase
             ->assertSee('Candidate Shortlist')
             ->assertSee('Acme Industrial Ltd')
             ->assertSee('Enter Now')
-            ->assertSee('In buy zone now')
+            ->assertSee('Passes all 5 rules')
+            ->assertSee('3.0 : 1')
             ->assertSee('Builds power transformers and switchgear')
             ->assertSee('150,000')
             ->assertSee('150 shares');
+    }
+
+    public function test_discipline_gate_blocks_chasing_and_computes_fixed_risk_sizing(): void
+    {
+        $gates = app(DisciplineGateService::class);
+
+        // 1. Clean pullback with 3:1 R:R passes all 5 rules and caps cleanly at 15% position limit
+        $pass = $gates->evaluate([
+            'live_price' => 1000,
+            'stop_loss' => 940,
+            'target_price' => 1180,
+            'dma_50' => 950,
+            'dma_200' => 880,
+            'rsi_14' => 56,
+            'forensic_score' => 9.0,
+            'verdict' => 'enter',
+            'budget_inr' => 1000000,
+            'max_risk_pct' => 1.0,
+        ]);
+
+        $this->assertTrue($pass['passes_all']);
+        $this->assertSame('ready', $pass['gate_status']);
+        $this->assertSame(3.0, $pass['rr_ratio']);
+        $this->assertSame(150, $pass['risk_sized_qty']); // capped at 15% (₹1.5L) vs 166 raw risk shares
+        $this->assertSame(9000.0, $pass['actual_rupee_risk']);
+
+        // 2. Extended stock (+11% above 50-DMA, 1.9:1 R:R) fails anti-chase & R:R and gives exact limit price
+        $extended = $gates->evaluate([
+            'live_price' => 2403,
+            'stop_loss' => 2163,
+            'target_price' => 2850,
+            'dma_50' => 2163,
+            'dma_200' => 1950,
+            'rsi_14' => 58,
+            'forensic_score' => 10.0,
+            'verdict' => 'enter',
+            'budget_inr' => 1000000,
+            'max_risk_pct' => 1.0,
+        ]);
+
+        $this->assertFalse($extended['passes_all']);
+        $this->assertSame('wait_pullback', $extended['gate_status']);
+        $this->assertLessThan(2403, $extended['disciplined_entry_max']);
+        $this->assertSame(41, $extended['risk_sized_qty']); // ₹10,000 / ₹240 risk = 41 shares (~₹98.5k)
+
+        // 3. Stock below 200-DMA is strictly blocked
+        $downtrend = $gates->evaluate([
+            'live_price' => 450,
+            'stop_loss' => 420,
+            'target_price' => 560,
+            'dma_50' => 440,
+            'dma_200' => 500,
+            'rsi_14' => 50,
+            'forensic_score' => 8.0,
+            'verdict' => 'enter',
+            'budget_inr' => 1000000,
+        ]);
+
+        $this->assertFalse($downtrend['passes_all']);
+        $this->assertSame('blocked', $downtrend['gate_status']);
     }
 
     public function test_alerts_page_enforces_14_day_window_and_snooze(): void
@@ -87,7 +152,10 @@ class CandidatesAndAlertsTest extends TestCase
             'company_id' => $company->id,
             'as_of_date' => today()->toDateString(),
             'current_price' => 500.0,
-            'dma_50' => 475.0,
+            'dma_50' => 480.0,
+            'dma_200' => 440.0,
+            'rsi_14' => 55.0,
+            'forensic_score' => 9.0,
         ]);
 
         CandidateBrief::query()->create([
@@ -102,6 +170,7 @@ class CandidatesAndAlertsTest extends TestCase
             'buy_zone_low' => 490.0,
             'buy_zone_high' => 510.0,
             'stop_loss' => 475.0,
+            'target_price' => 580.0,
             'suggested_allocation_pct' => 10.0,
             'is_active' => true,
         ]);

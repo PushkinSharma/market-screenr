@@ -200,7 +200,7 @@ class ActionAlertsService
                     $trimsAndStops[] = [
                         'key' => "held-stop-{$sym}",
                         'urgency' => $isProbation ? 'high' : 'medium',
-                        'badge' => $isProbation ? 'Probation Guardrail' : 'Significant Breakdown',
+                        'badge' => $isProbation ? 'Probation Guardrail' : 'Core Freeze (Do Not Add)',
                         'symbol' => $sym,
                         'company_id' => $h['company_id'] ?? null,
                         'headline' => sprintf(
@@ -213,7 +213,7 @@ class ActionAlertsService
                         ),
                         'action' => $isProbation
                             ? 'Probation rule: do NOT buy the dip. Wait for the upcoming quarterly result and check margins/cash flow before deciding trim or exit.'
-                            : 'Down more than 5% below its 50-day trend — review the business thesis before adding, or prepare a staggered trim plan.',
+                            : 'Core Bucket A rule: do NOT auto-sell for tax reasons, and pause fresh adds until the trend stabilizes and quarterly earnings confirm the business is intact.',
                         'tax_note' => ($hasActiveFyLock && ($h['pnl_inr'] ?? 0) > 0)
                             ? "Wait until after {$fyLockUntil} to sell profitable equity lots (tax lock active)."
                             : null,
@@ -327,7 +327,7 @@ class ActionAlertsService
             ->sortBy([['priority', 'asc'], ['days_away', 'asc'], ['symbol', 'asc']])
             ->values();
 
-        // 3. Momentum Buy Signals (Next 2 Weeks) — from plain-English Candidates + high-conviction unreviewed breakouts
+        // 3. Momentum Buy Signals (Next 2 Weeks) — strictly gated by the 5-point Discipline Rulebook
         $candSnap = $this->candidates->snapshot(tacticalBudgetInr: $tacticalBudgetInr, excludeHeld: false);
         $momentumBuys = [];
 
@@ -336,18 +336,29 @@ class ActionAlertsService
                 continue;
             }
 
-            if (in_array($item['zone_status'], ['in_zone', 'near_zone'], true)) {
+            $live = $item['live_price'];
+            $entryMax = $item['disciplined_entry_max'];
+            $nearDisciplinedEntry = ! $item['is_actionable_now']
+                && $item['gate']['gate_status'] === 'wait_pullback'
+                && $live !== null
+                && $entryMax !== null
+                && $live > 0
+                && (($live - $entryMax) / $live) * 100.0 <= 2.0;
+
+            if ($item['is_actionable_now'] || $nearDisciplinedEntry) {
                 $momentumBuys[] = [
                     'key' => "buy-cand-{$item['symbol']}",
                     'symbol' => $item['symbol'],
                     'name' => $item['name'],
                     'sector' => $item['sector'],
                     'company_id' => $item['company_id'],
-                    'verdict_label' => $item['verdict_label'],
-                    'zone_label' => $item['zone_label'],
+                    'verdict_label' => $item['is_actionable_now'] ? 'Passes All 5 Rules' : 'Near Limit Entry',
+                    'zone_label' => $item['is_actionable_now']
+                        ? sprintf('R:R %.1f:1 · %s', (float) ($item['rr_ratio'] ?? 0), $item['zone_label'])
+                        : sprintf('Set limit order ≤ ₹%s', number_format((float) $entryMax, 0)),
                     'live_price' => $item['live_price'],
                     'buy_zone_low' => $item['buy_zone_low'],
-                    'buy_zone_high' => $item['buy_zone_high'],
+                    'buy_zone_high' => $entryMax ?? $item['buy_zone_high'],
                     'stop_loss' => $item['stop_loss'],
                     'suggested_amount_inr' => $item['suggested_amount_inr'],
                     'suggested_qty' => $item['suggested_qty'],
