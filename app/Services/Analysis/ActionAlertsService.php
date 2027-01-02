@@ -63,9 +63,23 @@ class ActionAlertsService
             (int) config('market_screenr.family.enabled'),
         );
 
-        return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($days, $includeSnoozed, $tacticalBudgetInr) {
-            return $this->buildWindow($days, $includeSnoozed, $tacticalBudgetInr);
+        $cached = Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($days, $includeSnoozed, $tacticalBudgetInr) {
+            $data = $this->buildWindow($days, $includeSnoozed, $tacticalBudgetInr);
+            // Store only plain arrays/scalars so Laravel 13's hardened cache unserializer never sees Collection objects
+            $data['upcoming_events'] = $data['upcoming_events'] instanceof \Illuminate\Support\Collection
+                ? $data['upcoming_events']->all()
+                : $data['upcoming_events'];
+            $data['recent_news'] = $data['recent_news'] instanceof \Illuminate\Support\Collection
+                ? $data['recent_news']->all()
+                : $data['recent_news'];
+
+            return $data;
         });
+
+        $cached['upcoming_events'] = collect($cached['upcoming_events'] ?? []);
+        $cached['recent_news'] = collect($cached['recent_news'] ?? []);
+
+        return $cached;
     }
 
     public function invalidateCache(): void
