@@ -1,12 +1,16 @@
 <?php
 
+use App\Models\CandidateBrief;
 use App\Models\Company;
+use App\Models\CompanyMetric;
+use App\Models\Family\AlphaExperiment;
 use App\Models\Family\FamilyHolding;
 use App\Services\Family\FamilyImportService;
 use App\Services\Family\FamilyPortfolioService;
 use App\Services\Family\RiskRadarService;
 use App\Services\MarketData\BenchmarkSyncService;
 use App\Services\MetricCalculator;
+use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -101,7 +105,18 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
             $bench = $benchmarks->sync();
             $benchSeries = $benchmarks->series();
             $symbols = FamilyHolding::query()->distinct()->pluck('symbol');
-            $companies = Company::query()->where('market', 'IN')->whereIn('symbol', $symbols)->get();
+
+            if (Schema::hasTable('candidate_briefs')) {
+                $symbols = $symbols->merge(CandidateBrief::query()->where('is_active', true)->pluck('symbol'));
+            }
+            if (Schema::connection('family')->hasTable('alpha_experiments')) {
+                $symbols = $symbols->merge(AlphaExperiment::query()->whereNotIn('status', ['closed', 'stopped_out'])->pluck('symbol'));
+            }
+
+            $companies = Company::query()
+                ->where('market', 'IN')
+                ->whereIn('symbol', $symbols->map(fn ($s) => strtoupper((string) $s))->unique())
+                ->get();
 
             $synced = 0;
             foreach ($companies as $company) {
@@ -110,7 +125,7 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
             }
 
             $this->flashType = 'success';
-            $this->flashMessage = "Synced live 2Y prices & technicals for {$synced} symbols and {$bench['symbol']} ({$bench['bars']} bars).";
+            $this->flashMessage = "Synced live prices & technicals for {$synced} portfolio, Alpha Lab & candidate symbols ({$bench['symbol']}).";
         } catch (\Throwable $e) {
             $this->flashType = 'error';
             $this->flashMessage = 'Price sync failed: '.$e->getMessage();
@@ -189,6 +204,10 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
             ]);
         })->sortByDesc('value_inr')->values();
 
+        $lastSyncedAt = CompanyMetric::query()
+            ->whereIn('company_id', array_values($companyIdsBySymbol))
+            ->max('updated_at');
+
         return [
             'snapshot' => $snapshot,
             'alerts' => $alerts,
@@ -197,6 +216,9 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
             'companyIdsBySymbol' => $companyIdsBySymbol,
             'holdings' => $holdings,
             'mutualFunds' => $mutualFunds,
+            'lastSyncedLabel' => $lastSyncedAt
+                ? \Carbon\Carbon::parse($lastSyncedAt)->timezone('Asia/Kolkata')->format('M j, g:i A').' IST'
+                : null,
         ];
     }
 
@@ -229,12 +251,18 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
 
 <div class="space-y-7">
     {{-- Page Masthead --}}
+    @php
+        $isSingleScope = ($snapshot['active_scope'] ?? 'combined') !== 'combined';
+        $scopeLabel = $snapshot['active_scope_label'] ?? 'Combined 3-PAN';
+    @endphp
     <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-            <h1>Portfolio &amp; Risk Radar</h1>
+            <h1>{{ $isSingleScope ? $scopeLabel.' · Portfolio & Radar' : 'Portfolio & Risk Radar' }}</h1>
             <p class="text-[14px] mt-1" style="color: var(--ink-secondary);">
                 @if($snapshot['is_demo'])
                     DEMO FIXTURE · Generic sample 3-PAN data — import your private holdings JSON into gitignored storage.
+                @elseif($isSingleScope && ! empty($snapshot['active_member_mandate']))
+                    {{ $snapshot['active_member_mandate'] }}
                 @else
                     Private local vault · Unified 3-PAN valuation, concentration radar &amp; daily technical monitoring
                 @endif
@@ -242,10 +270,13 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
+            @if($lastSyncedLabel)
+                <span class="text-[12px] num" style="color: var(--ink-muted);">Prices: {{ $lastSyncedLabel }}</span>
+            @endif
             <button type="button" wire:click="exportBackup" class="desk-btn-secondary">Export JSON</button>
             <button type="button" wire:click="syncLivePrices" wire:loading.attr="disabled" class="desk-btn-primary">
                 <span wire:loading.remove wire:target="syncLivePrices">Sync live prices</span>
-                <span wire:loading wire:target="syncLivePrices">Syncing 2Y bars…</span>
+                <span wire:loading wire:target="syncLivePrices">Syncing live quotes…</span>
             </button>
         </div>
     </div>
@@ -341,8 +372,10 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
         <section class="desk-panel lg:col-span-7 flex flex-col overflow-hidden">
             <div class="px-5 py-4 border-b flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-subtle);">
                 <div>
-                    <h2>Risk Radar</h2>
-                    <p class="text-[13px] mt-0.5" style="color: var(--ink-muted);">Concentration limits, probation kill-switches, 50-DMA stops &amp; momentum curls</p>
+                    <h2>Risk Radar · {{ $scopeLabel }}</h2>
+                    <p class="text-[13px] mt-0.5" style="color: var(--ink-muted);">
+                        {{ $isSingleScope ? "Alerts scoped exclusively to {$scopeLabel}'s holdings, MFs & triggers" : 'Combined 3-PAN concentration limits, probation kill-switches, 50-DMA stops & momentum curls' }}
+                    </p>
                 </div>
                 <div class="segmented">
                     @foreach([
@@ -396,7 +429,7 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
         {{-- Concentration & Exposure Matrix --}}
         <section class="desk-panel lg:col-span-5 flex flex-col overflow-hidden">
             <div class="px-5 py-4 border-b flex flex-wrap items-center justify-between gap-2" style="border-color: var(--border-subtle);">
-                <h2>Concentration Matrix</h2>
+                <h2>{{ $isSingleScope ? 'Exposure · '.$scopeLabel : 'Concentration Matrix' }}</h2>
                 <div class="segmented">
                     @foreach(['stocks' => 'Stocks', 'sectors' => 'Sectors', 'groups' => 'Groups', 'amc' => 'MF AMCs'] as $tabKey => $tabLbl)
                         <button
@@ -419,7 +452,9 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
                                     @else
                                         <span class="font-medium">{{ $st['symbol'] }}</span>
                                     @endif
-                                    <span class="text-[13px] ml-1.5" style="color: var(--ink-muted);">{{ count($st['owners']) }} PAN</span>
+                                    <span class="text-[13px] ml-1.5" style="color: var(--ink-muted);">
+                                        {{ $isSingleScope ? $st['sector'] : count($st['owners']).' PAN' }}
+                                    </span>
                                 </div>
                                 <div class="num shrink-0 font-medium" style="color: {{ $st['family_weight_pct'] >= 20 ? 'var(--negative)' : ($st['family_weight_pct'] >= 10 ? 'var(--warning)' : 'var(--ink-primary)') }};">
                                     {{ $this->formatInr($st['total_value_inr']) }}
@@ -548,7 +583,9 @@ new #[Layout('components.layouts.app', ['title' => 'Portfolio & Risk Radar'])] c
 
                                 <td class="text-right num">
                                     <div class="font-medium">{{ $this->formatInr($h['market_value_inr']) }}</div>
-                                    <div class="text-[13px]" style="color: var(--ink-muted);">{{ number_format($h['family_weight_pct'], 1) }}% fam</div>
+                                    <div class="text-[13px]" style="color: var(--ink-muted);">
+                                        {{ $isSingleScope ? number_format($h['member_weight_pct'], 1).'% book' : number_format($h['family_weight_pct'], 1).'% fam' }}
+                                    </div>
                                 </td>
 
                                 <td class="text-right num">

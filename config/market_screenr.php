@@ -134,6 +134,8 @@ return [
         'enabled' => (bool) env('SCREENER_INGEST_ENABLED', false),
         'python_path' => env('SCREENER_PYTHON_PATH', 'python3'),
         'script_path' => base_path('services/screener-ingest/ingest.py'),
+        'cache_dir' => env('SCREENER_CACHE_DIR', storage_path('app/private/screener-cache')),
+        'cache_max_age_hours' => (float) env('SCREENER_CACHE_MAX_AGE_HOURS', 12),
         'delay_seconds' => (float) env('SCREENER_INGEST_DELAY', 1.5),
         'timeout' => (int) env('SCREENER_INGEST_TIMEOUT', 15),
     ],

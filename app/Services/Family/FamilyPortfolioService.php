@@ -125,13 +125,18 @@ class FamilyPortfolioService
         });
 
         // Filtered scope (combined or single member)
-        $scopedHoldings = $memberSlug && isset($memberSummaries[$memberSlug])
+        $isSingleScope = $memberSlug !== null && isset($memberSummaries[$memberSlug]);
+        $scopedHoldings = $isSingleScope
             ? $allEnrichedHoldings->where('member_slug', $memberSlug)->values()
             : $allEnrichedHoldings->values();
 
-        $scopedMembers = $memberSlug && isset($memberSummaries[$memberSlug])
+        $scopedMembers = $isSingleScope
             ? collect([$memberSummaries[$memberSlug]])
             : collect($memberSummaries)->values();
+
+        $scopedMemberModels = $isSingleScope
+            ? $allMembers->where('slug', $memberSlug)->values()
+            : $allMembers;
 
         $scopeTotal = (float) $scopedMembers->sum('total_value_inr');
         $scopeDirect = (float) $scopedMembers->sum('direct_value_inr');
@@ -143,15 +148,17 @@ class FamilyPortfolioService
         $scopeRegularMf = (float) $scopedMembers->sum('regular_mf_value_inr');
         $scopeSip = (float) $scopedMembers->sum('monthly_sip_inr');
 
-        // Aggregations across combined family (always computed on full 3-PAN book for true risk visibility)
-        $stockAgg = $this->aggregateBySymbol($allEnrichedHoldings, $combinedTotal);
+        // Scope-aware aggregations: single PAN view shows ONLY that PAN's concentration & exposure
+        $stockAgg = $this->aggregateBySymbol($scopedHoldings, $scopeTotal);
         $sectorAgg = $this->aggregateByField($scopedHoldings, 'normalized_sector', $scopeTotal);
-        $groupAgg = $this->aggregateByField($allEnrichedHoldings->filter(fn ($h) => filled($h['corporate_group'])), 'corporate_group', $combinedTotal);
-        $amcAgg = $this->aggregateMutualFundsByAmc($allMembers);
+        $groupAgg = $this->aggregateByField($scopedHoldings->filter(fn ($h) => filled($h['corporate_group'])), 'corporate_group', $scopeTotal);
+        $amcAgg = $this->aggregateMutualFundsByAmc($scopedMemberModels);
 
         return [
             'is_demo' => $this->db->isUsingDemoData(),
-            'active_scope' => $memberSlug ?: 'combined',
+            'active_scope' => $isSingleScope ? $memberSlug : 'combined',
+            'active_scope_label' => $isSingleScope ? $memberSummaries[$memberSlug]['member']->name : 'Combined 3-PAN',
+            'active_member_mandate' => $isSingleScope ? $memberSummaries[$memberSlug]['member']->mandate : null,
             'totals' => [
                 'total_value_inr' => round($scopeTotal, 2),
                 'direct_value_inr' => round($scopeDirect, 2),

@@ -5,12 +5,21 @@ Outputs structured JSON for Laravel to consume (1 HTTP request per company).
 
 Usage:
   python ingest.py --symbol RELIANCE --format json
+  python ingest.py --symbol RELIANCE TCS INFY --cache-dir /tmp/screener-cache
+  python ingest.py --symbols-file todo.txt --cache-dir /tmp/screener-cache
+
+One symbol prints one JSON object (what Laravel reads). Several print a JSON
+array, with {"symbol", "error"} for any that failed. With --cache-dir, pages
+fetched within --max-age-hours are reused, so re-running after a parser fix
+costs no requests.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import random
 import re
 import sys
 import time
@@ -26,6 +35,8 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 REQUEST_DELAY = 1.0
+RETRYABLE_HTTP_CODES = {429, 502, 503, 504}
+DEFAULT_BASE_BACKOFF = 2.0
 
 TOP_RATIO_ALIASES = {
     "market_cap": ("market cap",),
@@ -40,7 +51,28 @@ TOP_RATIO_ALIASES = {
 }
 
 
-def fetch_html(symbol: str) -> str:
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+        return seconds if seconds > 0 else None
+    except ValueError:
+        return None
+
+
+def fetch_html(
+    symbol: str,
+    max_retries: int = 3,
+    base_backoff: float = DEFAULT_BASE_BACKOFF,
+    max_retry_wait: float = 10.0,
+) -> str:
+    """Network fetch with retry/backoff on HTTP 429 and transient 5xx.
+
+    Callers go through load_html() so the polite delay and cache apply.
+    Total retry sleep is capped by max_retry_wait so single-symbol calls from
+    Laravel stay inside its process timeout.
+    """
     url = f"{BASE_URL}/{symbol}/consolidated/"
     req = urllib.request.Request(
         url,
@@ -50,8 +82,72 @@ def fetch_html(symbol: str) -> str:
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+
+    waited = 0.0
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_CODES or attempt >= max_retries:
+                raise
+            retry_after = _parse_retry_after(
+                exc.headers.get("Retry-After") if exc.headers else None
+            )
+            delay = (
+                retry_after
+                if retry_after is not None
+                else base_backoff * (2 ** attempt) + random.uniform(0.0, 0.5)
+            )
+            remaining = max_retry_wait - waited
+            if remaining <= 0 or delay > remaining:
+                raise
+            print(
+                f"screener-ingest: {symbol} got HTTP {exc.code}, retrying in {delay:.1f}s "
+                f"(attempt {attempt + 1}/{max_retries})",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            waited += delay
+
+    raise RuntimeError(f"Unreachable retry state for {symbol}")
+
+
+# Start the clock at launch so a one-symbol process (how Laravel calls this) still waits
+# REQUEST_DELAY before its fetch, unless served from cache.
+_last_fetch = time.monotonic()
+
+
+def load_html(
+    symbol: str,
+    cache_dir: str | None = None,
+    max_age_hours: float = 12.0,
+    max_retries: int = 3,
+    max_retry_wait: float = 10.0,
+) -> str:
+    """Return the company page from cache if fresh, else fetch it at most once per REQUEST_DELAY."""
+    global _last_fetch
+    path = os.path.join(cache_dir, f"{symbol}.html") if cache_dir else None
+    if path and os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_hours * 3600:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    wait = REQUEST_DELAY - (time.monotonic() - _last_fetch)
+    if wait > 0:
+        time.sleep(wait)
+    try:
+        html = fetch_html(symbol, max_retries=max_retries, max_retry_wait=max_retry_wait)
+    finally:
+        _last_fetch = time.monotonic()
+
+    # Only cache real company pages; a rate-limit or login page would poison reruns.
+    if path and 'id="profit-loss"' in html:
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(html)
+        os.replace(tmp, path)
+    return html
 
 
 def parse_float(value: str | None) -> float | None:
@@ -406,29 +502,74 @@ def parse_html(html: str, symbol: str) -> dict[str, Any]:
     }
 
 
-def build_payload(symbol: str) -> dict[str, Any]:
-    html = fetch_html(symbol)
+def build_payload(symbol: str, html: str | None = None) -> dict[str, Any]:
+    if html is None:
+        html = load_html(symbol)
     return parse_html(html, symbol)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fetch screener.in fundamentals")
-    parser.add_argument("--symbol", required=True, help="NSE symbol e.g. RELIANCE")
+    parser.add_argument("--symbol", nargs="+", default=[], help="NSE symbol(s) e.g. RELIANCE TCS")
+    parser.add_argument("--symbols-file", help="file of whitespace-separated symbols")
     parser.add_argument("--format", default="json", choices=["json"])
+    parser.add_argument(
+        "--cache-dir",
+        default=os.environ.get("SCREENER_CACHE_DIR"),
+        help="reuse fetched pages from here (env SCREENER_CACHE_DIR)",
+    )
+    parser.add_argument("--max-age-hours", type=float, default=12.0)
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=None,
+        help="retries on HTTP 429/5xx (default: 2 for single symbol, 4 for batch)",
+    )
+    parser.add_argument(
+        "--max-retry-wait",
+        type=float,
+        default=None,
+        help="max total retry sleep seconds per symbol (default: 10s single, 60s batch)",
+    )
     args = parser.parse_args()
 
-    time.sleep(REQUEST_DELAY)
+    symbols = [s.upper() for s in args.symbol]
+    if args.symbols_file:
+        with open(args.symbols_file, encoding="utf-8") as f:
+            symbols += [s.upper() for s in f.read().split()]
+    symbols = list(dict.fromkeys(symbols))
+    if not symbols:
+        parser.error("give --symbol or --symbols-file")
 
-    try:
-        payload = build_payload(args.symbol.upper())
-        print(json.dumps(payload, indent=2))
+    is_batch = len(symbols) > 1 or bool(args.symbols_file)
+    max_retries = args.max_retries if args.max_retries is not None else (4 if is_batch else 2)
+    max_retry_wait = args.max_retry_wait if args.max_retry_wait is not None else (60.0 if is_batch else 10.0)
+
+    results = []
+    for symbol in symbols:
+        try:
+            html = load_html(
+                symbol,
+                args.cache_dir,
+                args.max_age_hours,
+                max_retries=max_retries,
+                max_retry_wait=max_retry_wait,
+            )
+            results.append(build_payload(symbol, html))
+        except urllib.error.HTTPError as e:
+            results.append({"error": f"HTTP {e.code}", "symbol": symbol})
+        except Exception as e:
+            results.append({"error": str(e), "symbol": symbol})
+
+    if len(symbols) == 1:
+        if "error" in results[0]:
+            print(json.dumps(results[0]), file=sys.stderr)
+            return 1
+        print(json.dumps(results[0], indent=2))
         return 0
-    except urllib.error.HTTPError as e:
-        print(json.dumps({"error": f"HTTP {e.code}", "symbol": args.symbol}), file=sys.stderr)
-        return 1
-    except Exception as e:
-        print(json.dumps({"error": str(e), "symbol": args.symbol}), file=sys.stderr)
-        return 1
+
+    print(json.dumps(results, indent=2))
+    return 0 if any("error" not in r for r in results) else 1
 
 
 if __name__ == "__main__":

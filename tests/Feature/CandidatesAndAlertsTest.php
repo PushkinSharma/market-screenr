@@ -258,4 +258,177 @@ class CandidatesAndAlertsTest extends TestCase
         $this->assertSame(1, CorporateEvent::query()->where('symbol', 'TESTCO')->where('event_type', 'earnings')->count());
         $this->assertSame('Q3 Results Updated', CorporateEvent::query()->where('symbol', 'TESTCO')->first()?->title);
     }
+
+    public function test_refresh_local_data_recomputes_metrics_from_stored_prices(): void
+    {
+        $company = Company::query()->create([
+            'symbol' => 'REFRSH',
+            'exchange' => 'NSE',
+            'market' => 'IN',
+            'name' => 'Refresh Test Ltd',
+            'sector' => 'Tech',
+            'is_active' => true,
+        ]);
+
+        CandidateBrief::query()->create([
+            'company_id' => $company->id,
+            'symbol' => 'REFRSH',
+            'verdict' => 'enter',
+            'conviction' => 'high',
+            'opinion_summary' => 'Test candidate.',
+            'business_summary' => 'Test business.',
+            'why_now' => 'Test catalyst.',
+            'key_risk' => 'Test risk.',
+            'buy_zone_low' => 100.0,
+            'buy_zone_high' => 110.0,
+            'stop_loss' => 95.0,
+            'target_price' => 130.0,
+            'suggested_allocation_pct' => 10.0,
+            'is_active' => true,
+        ]);
+
+        $this->mock(\App\Services\MarketData\BenchmarkSyncService::class, function ($mock) {
+            $mock->shouldReceive('sync')->once()->andReturn([]);
+            $mock->shouldReceive('series')->once()->andReturn(collect());
+        });
+        $this->mock(\App\Services\MarketData\YahooFinanceClient::class, function ($mock) use ($company) {
+            $mock->shouldReceive('syncPriceHistoryBatch')
+                ->once()
+                ->andReturn([$company->id => 5]);
+        });
+        $this->mock(\App\Services\MetricCalculator::class, function ($mock) use ($company) {
+            $mock->shouldReceive('recomputeFromStoredPrices')
+                ->once()
+                ->with(\Mockery::on(fn ($c) => $c->id === $company->id), \Mockery::any())
+                ->andReturn(new CompanyMetric);
+        });
+        $this->mock(\App\Services\MarketData\EventCalendarClient::class, function ($mock) {
+            $mock->shouldReceive('syncUpcoming')->once()->andReturn(2);
+        });
+        $this->mock(\App\Services\MarketData\ShareNewsClient::class, function ($mock) {
+            $mock->shouldReceive('syncForCompanies')->once()->andReturn(3);
+        });
+
+        $result = app(ActionAlertsService::class)->refreshLocalData();
+
+        $this->assertSame([
+            'prices_updated' => 1,
+            'events_synced' => 2,
+            'news_stored' => 3,
+        ], $result);
+    }
+
+    public function test_sqlite_bulk_upsert_preserves_datetime_keys_without_duplicates(): void
+    {
+        $company = Company::query()->create([
+            'symbol' => 'BULKCO',
+            'exchange' => 'NSE',
+            'market' => 'IN',
+            'name' => 'Bulk Upsert Ltd',
+            'is_active' => true,
+        ]);
+
+        // Seed an existing row with legacy "Y-m-d 00:00:00" format
+        \Illuminate\Support\Facades\DB::table('price_histories')->insert([
+            'company_id' => $company->id,
+            'trade_date' => '2026-12-30 00:00:00',
+            'open' => 100,
+            'high' => 105,
+            'low' => 98,
+            'close' => 102,
+            'volume' => 1000,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $count = \App\Support\SqliteDateUpsert::bulkUpsertByDate(
+            \App\Models\PriceHistory::class,
+            ['company_id' => $company->id],
+            [
+                ['trade_date' => '2026-12-30', 'open' => 100, 'high' => 106, 'low' => 98, 'close' => 104, 'volume' => 1500],
+                ['trade_date' => '2026-12-31', 'open' => 104, 'high' => 110, 'low' => 103, 'close' => 109, 'volume' => 2000],
+            ],
+            'trade_date',
+            ['open', 'high', 'low', 'close', 'volume'],
+        );
+
+        $this->assertSame(2, $count);
+        $this->assertSame(2, \App\Models\PriceHistory::query()->where('company_id', $company->id)->count());
+        $this->assertSame(104.0, (float) \App\Models\PriceHistory::query()->where('company_id', $company->id)->whereDate('trade_date', '2026-12-30')->value('close'));
+    }
+
+    public function test_yahoo_batch_sync_uses_incremental_5d_range_when_deep_history_exists(): void
+    {
+        $deep = Company::query()->create([
+            'symbol' => 'DEEPCO',
+            'exchange' => 'NSE',
+            'market' => 'IN',
+            'name' => 'Deep History Ltd',
+            'is_active' => true,
+        ]);
+        $fresh = Company::query()->create([
+            'symbol' => 'NEWCO',
+            'exchange' => 'NSE',
+            'market' => 'IN',
+            'name' => 'Fresh Listing Ltd',
+            'is_active' => true,
+        ]);
+
+        // Seed 260 recent daily bars for DEEPCO
+        $rows = [];
+        $now = now()->toDateTimeString();
+        for ($i = 0; $i < 260; $i++) {
+            $rows[] = [
+                'company_id' => $deep->id,
+                'trade_date' => today()->subDays($i + 1)->toDateString(),
+                'open' => 100,
+                'high' => 101,
+                'low' => 99,
+                'close' => 100,
+                'volume' => 1000,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+        foreach (array_chunk($rows, 100) as $chunk) {
+            \Illuminate\Support\Facades\DB::table('price_histories')->insert($chunk);
+        }
+
+        $requestedRanges = [];
+        \Illuminate\Support\Facades\Http::fake(function ($request) use (&$requestedRanges) {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $q);
+            $requestedRanges[$request->url()] = $q['range'] ?? null;
+
+            return \Illuminate\Support\Facades\Http::response([
+                'chart' => [
+                    'result' => [[
+                        'timestamp' => [today()->timestamp],
+                        'indicators' => ['quote' => [[
+                            'open' => [105.0],
+                            'high' => [106.0],
+                            'low' => [104.0],
+                            'close' => [105.5],
+                            'volume' => [5000],
+                        ]]],
+                    ]],
+                ],
+            ], 200);
+        });
+
+        app(\App\Services\MarketData\YahooFinanceClient::class)->syncPriceHistoryBatch(collect([$deep, $fresh]), 2);
+
+        $deepRange = null;
+        $freshRange = null;
+        foreach ($requestedRanges as $url => $range) {
+            if (str_contains($url, 'DEEPCO.NS')) {
+                $deepRange = $range;
+            }
+            if (str_contains($url, 'NEWCO.NS')) {
+                $freshRange = $range;
+            }
+        }
+
+        $this->assertSame('5d', $deepRange);
+        $this->assertSame('2y', $freshRange);
+    }
 }

@@ -40,7 +40,7 @@ class AlphaLedgerService
 
         $experiments = AlphaExperiment::query()
             ->with('member')
-            ->orderByRaw("CASE status WHEN 'open' THEN 1 WHEN 'partial_exit' THEN 2 WHEN 'watchlist' THEN 3 ELSE 4 END")
+            ->orderByRaw("CASE status WHEN 'open' THEN 1 WHEN 'partial_exit' THEN 2 WHEN 'paper' THEN 3 WHEN 'watchlist' THEN 4 ELSE 5 END")
             ->orderByDesc('entry_date')
             ->get();
 
@@ -58,6 +58,7 @@ class AlphaLedgerService
             $company = $companies->get($exp->symbol);
             $metric = $company?->latestMetric;
             $isClosed = in_array($exp->status, ['closed', 'stopped_out'], true);
+            $isPaper = in_array($exp->status, ['paper', 'watchlist'], true);
 
             $livePrice = $metric?->current_price !== null ? (float) $metric->current_price : null;
             $effectivePrice = $isClosed && $exp->exit_price !== null
@@ -122,6 +123,7 @@ class AlphaLedgerService
                 'sleeve' => $exp->sleeve,
                 'status' => $exp->status,
                 'is_closed' => $isClosed,
+                'is_paper' => $isPaper,
                 'entry_date' => $exp->entry_date?->format('Y-m-d'),
                 'entry_price' => $entryPrice,
                 'effective_price' => $effectivePrice,
@@ -143,7 +145,8 @@ class AlphaLedgerService
             ];
         });
 
-        $activeAndClosed = $rows->whereNotIn('status', ['watchlist']);
+        $paperRows = $rows->where('is_paper', true)->values();
+        $activeAndClosed = $rows->where('is_paper', false);
         $openRows = $rows->whereIn('status', ['open', 'partial_exit']);
         $closedRows = $rows->whereIn('status', ['closed', 'stopped_out']);
 
@@ -160,6 +163,40 @@ class AlphaLedgerService
         $avgAlphaPct = $activeAndClosed->count() > 0
             ? round((float) $activeAndClosed->avg('alpha_pct'), 2)
             : null;
+
+        // Dedicated Paper / "What-If" Scoreboard (kept strictly separate from real deployed money)
+        $paperCapital = round((float) $paperRows->sum('capital_deployed_inr'), 2);
+        $paperGrossPnl = round((float) $paperRows->sum('gross_pnl_inr'), 2);
+        $paperNetAlpha = round((float) $paperRows->sum('net_alpha_inr'), 2);
+        $paperReturnPct = $paperCapital > 0 ? round(($paperGrossPnl / $paperCapital) * 100, 2) : null;
+        $paperAvgAlpha = $paperRows->count() > 0 ? round((float) $paperRows->avg('alpha_pct'), 2) : null;
+        $paperWinners = $paperRows->filter(fn ($r) => $r['net_alpha_inr'] > 0)->count();
+        $paperWinRate = $paperRows->count() > 0 ? round(($paperWinners / $paperRows->count()) * 100, 1) : null;
+
+        $paperChased = $paperRows->where('sleeve', 'chased_breakout');
+        $paperDisciplined = $paperRows->where('sleeve', '!=', 'chased_breakout');
+
+        $summarizeBucket = fn (Collection $g) => [
+            'count' => $g->count(),
+            'capital_inr' => round((float) $g->sum('capital_deployed_inr'), 2),
+            'gross_pnl_inr' => round((float) $g->sum('gross_pnl_inr'), 2),
+            'net_alpha_inr' => round((float) $g->sum('net_alpha_inr'), 2),
+            'avg_return_pct' => $g->count() > 0 ? round((float) $g->avg('stock_return_pct'), 2) : null,
+            'avg_alpha_pct' => $g->count() > 0 ? round((float) $g->avg('alpha_pct'), 2) : null,
+        ];
+
+        $paperScoreboard = [
+            'count' => $paperRows->count(),
+            'capital_tested_inr' => $paperCapital,
+            'gross_pnl_inr' => $paperGrossPnl,
+            'gross_return_pct' => $paperReturnPct,
+            'net_alpha_inr' => $paperNetAlpha,
+            'avg_alpha_pct' => $paperAvgAlpha,
+            'win_rate_pct' => $paperWinRate,
+            'stopped_count' => $paperRows->where('stop_alert', 'breached')->count(),
+            'chased' => $summarizeBucket($paperChased),
+            'disciplined' => $summarizeBucket($paperDisciplined),
+        ];
 
         $targetMin = (float) $goalCfg['target_min_inr'];
         $targetStretch = (float) $goalCfg['target_stretch_inr'];
@@ -184,7 +221,8 @@ class AlphaLedgerService
                 'active_capital_inr' => $activeCapital,
                 'open_count' => $openRows->count(),
                 'closed_count' => $closedRows->count(),
-                'watchlist_count' => $rows->where('status', 'watchlist')->count(),
+                'paper_count' => $paperRows->count(),
+                'watchlist_count' => $paperRows->count(),
                 'win_rate_pct' => $winRatePct,
                 'avg_alpha_pct' => $avgAlphaPct,
                 'progress_min_pct' => $progressMinPct,
@@ -192,6 +230,7 @@ class AlphaLedgerService
                 'target_stretch_inr' => $targetStretch,
                 'stop_alerts_count' => $openRows->whereIn('stop_alert', ['breached', 'near'])->count(),
             ],
+            'paper_scoreboard' => $paperScoreboard,
             'by_sleeve' => $bySleeve,
             'rows' => $rows,
             'members' => FamilyMember::query()->orderBy('id')->get(),

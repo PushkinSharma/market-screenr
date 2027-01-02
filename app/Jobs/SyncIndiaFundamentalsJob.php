@@ -85,18 +85,29 @@ class SyncIndiaFundamentalsJob implements ShouldQueue
             $companies = $priority->concat($rest)->values();
         }
         $succeeded = 0;
+        $prefetched = [];
+        $usedBatch = false;
+
+        if ($companies->count() > 1 && config('market_screenr.screener_ingest.enabled')) {
+            $prefetched = $sync->prefetchScreenerBatch($companies);
+            $usedBatch = true;
+        }
+
         $delay = config('market_screenr.screener_ingest.delay_seconds');
 
         foreach ($companies as $company) {
             try {
-                $sync->syncCompany($company);
+                $sym = strtoupper($company->symbol);
+                // Pass empty array on batch miss so we don't spawn a redundant single-symbol Python process
+                $batchPayload = $usedBatch ? ($prefetched[$sym] ?? []) : null;
+                $sync->syncCompany($company, $batchPayload);
                 $succeeded++;
                 Log::info("Synced fundamentals: {$company->symbol}");
             } catch (\Throwable $e) {
                 Log::error("Fundamentals sync failed: {$company->symbol}", ['error' => $e->getMessage()]);
             }
 
-            if (! $this->companyId) {
+            if (! $this->companyId && ! $usedBatch) {
                 usleep((int) ($delay * 1_000_000));
             }
         }

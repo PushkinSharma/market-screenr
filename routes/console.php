@@ -8,13 +8,7 @@ use App\Jobs\SyncIndiaUniverseJob;
 use App\Jobs\SyncMtfGroupListJob;
 use App\Jobs\SyncUsFundamentalsJob;
 use App\Jobs\SyncUsUniverseJob;
-use Illuminate\Foundation\Inspiring;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
-
-Artisan::command('inspire', function () {
-    $this->comment(Inspiring::quote());
-})->purpose('Display an inspiring quote');
 
 Schedule::job(new SyncIndiaUniverseJob)
     ->dailyAt(config('market_screenr.sync.india_universe_at'))

@@ -51,13 +51,14 @@ class TaxPlannerService
         $fy26LockAlerts = [];
 
         foreach ($members as $member) {
-            // FY26-27 status (Sec 112 non-equity + Sec 112A equity interaction)
+            // FY26-27 status (Sec 112 non-equity + Sec 112A equity + Sec 70 STCL offset interaction)
             $fy26Gains = $member->realizedGains->where('financial_year', 'FY26-27');
             $sec112NonEq = (float) $fy26Gains->where('asset_class', 'sec_112_non_equity')->sum('realized_gain_inr');
             $sec112aEqFy26 = (float) $fy26Gains->where('asset_class', 'sec_112a_equity')->sum('realized_gain_inr');
+            $stcgEqFy26 = (float) $fy26Gains->where('asset_class', 'stcg_equity')->sum('realized_gain_inr');
 
-            // Sec 112A LTCL can offset Sec 112 LTCG
-            $netTaxableSec112 = max(0.0, $sec112NonEq + min(0.0, $sec112aEqFy26));
+            // Under Sec 70, both Sec 112A LTCL and equity STCL can offset Sec 112 LTCG
+            $netTaxableSec112 = max(0.0, $sec112NonEq + min(0.0, $sec112aEqFy26) + min(0.0, $stcgEqFy26));
             $lockRule = $locks->get($member->slug);
 
             if ($lockRule) {
@@ -69,7 +70,7 @@ class TaxPlannerService
                     'lock_until' => $lockUntil,
                     'days_remaining' => max(0, (int) today()->diffInDays(Carbon::parse($lockUntil), false)),
                     'sec_112_etf_ltcg_inr' => $sec112NonEq,
-                    'sec_112a_ltcl_inr' => $sec112aEqFy26,
+                    'sec_112a_ltcl_inr' => $sec112aEqFy26 + min(0.0, $stcgEqFy26),
                     'net_taxable_sec112_inr' => $netTaxableSec112,
                     'est_sec112_tax_inr' => round($netTaxableSec112 * $ltcgRate, 0),
                     'reason' => (string) ($cfg['reason'] ?? 'FY26-27 equity LTCG lock active'),
@@ -90,12 +91,22 @@ class TaxPlannerService
             $plannedStcg = (float) $fyTranches->where('tax_bucket', 'stcg_equity')->sum('estimated_gain_inr');
 
             $total112a = $realized112a + $planned112a;
-            $taxable112a = max(0.0, $total112a - $exemptionPerPan);
-            $exemptionUsed = max(0.0, min($exemptionPerPan, max(0.0, $total112a)));
+            $totalStcg = $realizedStcg + $plannedStcg;
+
+            // Sec 70 set-off: apply LTCL to Sec 112 LTCG; apply STCL to Sec 112 first, then leftover STCL to Sec 112A
+            $stclPool = abs(min(0.0, $totalStcg));
+            $sec112AfterLtcl = max(0.0, $realizedSec112 + min(0.0, $total112a));
+            $stclUsedOnSec112 = min($stclPool, $sec112AfterLtcl);
+            $taxableSec112Selected = max(0.0, $sec112AfterLtcl - $stclUsedOnSec112);
+
+            $remainingStcl = max(0.0, $stclPool - $stclUsedOnSec112);
+            $net112aAfterStcl = $total112a > 0 ? max(0.0, $total112a - $remainingStcl) : $total112a;
+
+            $taxable112a = max(0.0, $net112aAfterStcl - $exemptionPerPan);
+            $exemptionUsed = max(0.0, min($exemptionPerPan, max(0.0, $net112aAfterStcl)));
             $exemptionRemaining = max(0.0, $exemptionPerPan - $exemptionUsed);
 
-            $taxableSec112Selected = max(0.0, $realizedSec112 + min(0.0, $total112a));
-            $taxableStcg = max(0.0, $realizedStcg + $plannedStcg);
+            $taxableStcg = max(0.0, $totalStcg);
 
             $estTax = round(($taxable112a * $ltcgRate) + ($taxableSec112Selected * $ltcgRate) + ($taxableStcg * $stcgRate), 0);
 

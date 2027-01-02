@@ -7,7 +7,6 @@ use App\Models\CandidateBrief;
 use App\Models\Company;
 use App\Models\CompanyIntel;
 use App\Models\CorporateEvent;
-use App\Models\Family\AlphaExperiment;
 use App\Models\Family\FamilyRule;
 use App\Services\Family\AlphaLedgerService;
 use App\Services\Family\FamilyPortfolioService;
@@ -18,6 +17,7 @@ use App\Services\MarketData\ShareNewsClient;
 use App\Services\MarketData\YahooFinanceClient;
 use App\Services\MetricCalculator;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -40,14 +40,44 @@ class ActionAlertsService
         private MetricCalculator $calculator,
     ) {}
 
+    private const CACHE_VERSION_KEY = 'action_alerts:version';
+
+    private const CACHE_TTL_SECONDS = 60;
+
     /**
-     * Build the focused upcoming-window alert board.
+     * Build the focused upcoming-window alert board (cached for 60s; invalidated on snooze/refresh).
      *
      * @return array<string, mixed>
      */
     public function forWindow(int $windowDays = 14, bool $includeSnoozed = false, float $tacticalBudgetInr = 1000000.0): array
     {
         $days = max(7, min(45, $windowDays));
+        $version = (int) Cache::get(self::CACHE_VERSION_KEY, 1);
+        $cacheKey = sprintf(
+            'action_alerts:v%d:d%s:w%d:s%d:b%d:f%d',
+            $version,
+            today()->toDateString(),
+            $days,
+            $includeSnoozed ? 1 : 0,
+            (int) round($tacticalBudgetInr),
+            (int) config('market_screenr.family.enabled'),
+        );
+
+        return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($days, $includeSnoozed, $tacticalBudgetInr) {
+            return $this->buildWindow($days, $includeSnoozed, $tacticalBudgetInr);
+        });
+    }
+
+    public function invalidateCache(): void
+    {
+        Cache::forever(self::CACHE_VERSION_KEY, ((int) Cache::get(self::CACHE_VERSION_KEY, 1)) + 1);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildWindow(int $days, bool $includeSnoozed, float $tacticalBudgetInr): array
+    {
         $start = today();
         $end = today()->addDays($days);
 
@@ -110,7 +140,7 @@ class ActionAlertsService
                 // A. Alpha Lab open positions near/below trailing stop (highest priority!)
                 $alphaDash = $this->alphaLedger->dashboard();
                 foreach ($alphaDash['rows'] ?? [] as $row) {
-                    if ($row['is_closed'] || $row['status'] === 'watchlist') {
+                    if ($row['is_closed'] || in_array($row['status'], ['watchlist', 'paper'], true)) {
                         continue;
                     }
                     $sym = strtoupper((string) $row['symbol']);
@@ -501,11 +531,14 @@ class ActionAlertsService
                 'snoozed_until' => today()->addDays(max(1, $days))->toDateString(),
             ],
         );
+
+        $this->invalidateCache();
     }
 
     public function clearSnoozes(): void
     {
         AlertState::query()->delete();
+        $this->invalidateCache();
     }
 
     /**
@@ -530,12 +563,13 @@ class ActionAlertsService
             ->get();
 
         $pricesUpdated = 0;
-        $newsStored = 0;
+
+        $barsByCompany = $this->yahoo->syncPriceHistoryBatch($companies, 2);
+        $benchmarkPrices = $this->benchmarkSync->series();
 
         foreach ($companies as $company) {
-            $bars = $this->yahoo->syncPriceHistory($company, 2);
-            if ($bars > 0) {
-                $this->calculator->computeForCompany($company);
+            if (($barsByCompany[$company->id] ?? 0) > 0) {
+                $this->calculator->recomputeFromStoredPrices($company, $benchmarkPrices);
                 $pricesUpdated++;
             }
         }
@@ -543,16 +577,17 @@ class ActionAlertsService
         // Sync live NSE upcoming board meetings / earnings calendar + candidate dates
         $eventsSynced = $this->eventCalendar->syncUpcoming();
 
-        // Sync fresh 7-day news for candidate + probation stocks (fast cap so UI button stays responsive)
+        // Sync fresh 7-day news for candidate + probation stocks (pooled so UI button stays fast)
         $newsTargets = CandidateBrief::query()->where('is_active', true)->pluck('symbol')
             ->merge($this->probationSymbols())
             ->map(fn ($s) => strtoupper((string) $s))
             ->unique()
             ->take(12);
 
-        foreach (Company::query()->where('market', 'IN')->whereIn('symbol', $newsTargets)->get() as $c) {
-            $newsStored += $this->newsClient->syncForCompany($c, 7, 4);
-        }
+        $newsCompanies = Company::query()->where('market', 'IN')->whereIn('symbol', $newsTargets)->get();
+        $newsStored = $this->newsClient->syncForCompanies($newsCompanies, 7, 4);
+
+        $this->invalidateCache();
 
         return [
             'prices_updated' => $pricesUpdated,

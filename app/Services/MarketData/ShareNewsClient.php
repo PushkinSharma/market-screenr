@@ -5,6 +5,9 @@ namespace App\Services\MarketData;
 use App\Models\Company;
 use App\Models\CompanyIntel;
 use Carbon\Carbon;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -17,33 +20,97 @@ class ShareNewsClient
     public function syncForCompany(Company $company, int $days = 14, int $maxItems = 6): int
     {
         $items = $this->fetchGoogleNewsRss($company, $days, $maxItems);
+
+        return $this->storeItems($company, $items);
+    }
+
+    /**
+     * Concurrently fetch Google News RSS for multiple companies via Http::pool().
+     *
+     * @param  Collection<int, Company>  $companies
+     */
+    public function syncForCompanies(Collection $companies, int $days = 14, int $maxItems = 6, int $concurrency = 6): int
+    {
+        if ($companies->isEmpty()) {
+            return 0;
+        }
+
+        $userAgent = config('market_screenr.nse.user_agent');
+        $connectTimeout = config('market_screenr.http.connect_timeout', 3);
+        $timeout = config('market_screenr.http.timeout', 8);
         $stored = 0;
 
+        foreach ($companies->chunk(max(1, $concurrency)) as $chunk) {
+            $responses = Http::pool(function (Pool $pool) use ($chunk, $days, $userAgent, $connectTimeout, $timeout) {
+                foreach ($chunk as $company) {
+                    $pool->as((string) $company->id)
+                        ->withHeaders([
+                            'User-Agent' => $userAgent,
+                            'Accept' => 'application/rss+xml, application/xml, text/xml',
+                        ])
+                        ->connectTimeout($connectTimeout)
+                        ->timeout($timeout)
+                        ->get($this->buildRssUrl($company, $days));
+                }
+            });
+
+            foreach ($chunk as $company) {
+                $resp = $responses[(string) $company->id] ?? null;
+                if (! $resp instanceof Response || $resp->failed()) {
+                    continue;
+                }
+
+                $items = $this->parseRssXml($resp->body(), $maxItems);
+                $stored += $this->storeItems($company, $items);
+            }
+        }
+
+        return $stored;
+    }
+
+    /**
+     * @param  array<int, array{title: string, published_at: string, source: string, url: ?string}>  $items
+     */
+    private function storeItems(Company $company, array $items): int
+    {
+        if (empty($items)) {
+            return 0;
+        }
+
+        $candidates = [];
         foreach ($items as $item) {
             $title = trim((string) ($item['title'] ?? ''));
             if ($title === '') {
                 continue;
             }
+            $truncated = mb_substr($title, 0, 250);
+            $candidates[$truncated] = $item;
+        }
 
-            $publishedAt = $item['published_at'] ?? today()->toDateString();
-            $truncatedTitle = mb_substr($title, 0, 250);
+        if (empty($candidates)) {
+            return 0;
+        }
 
-            $exists = CompanyIntel::query()
-                ->where('company_id', $company->id)
-                ->where('intel_type', 'news')
-                ->where('title', $truncatedTitle)
-                ->exists();
+        $existingTitles = CompanyIntel::query()
+            ->where('company_id', $company->id)
+            ->where('intel_type', 'news')
+            ->whereIn('title', array_keys($candidates))
+            ->pluck('title')
+            ->flip()
+            ->all();
 
-            if ($exists) {
+        $stored = 0;
+        foreach ($candidates as $truncatedTitle => $item) {
+            if (isset($existingTitles[$truncatedTitle])) {
                 continue;
             }
 
-            $classified = $this->classifyHeadline($title);
+            $classified = $this->classifyHeadline($truncatedTitle);
 
             CompanyIntel::query()->create([
                 'company_id' => $company->id,
                 'intel_type' => 'news',
-                'published_at' => $publishedAt,
+                'published_at' => $item['published_at'] ?? today()->toDateString(),
                 'title' => $truncatedTitle,
                 'sentiment' => $classified['sentiment'],
                 'metadata' => [
@@ -58,10 +125,7 @@ class ShareNewsClient
         return $stored;
     }
 
-    /**
-     * @return array<int, array{title: string, published_at: string, source: string, url: ?string}>
-     */
-    public function fetchGoogleNewsRss(Company $company, int $days = 14, int $maxItems = 6): array
+    private function buildRssUrl(Company $company, int $days): string
     {
         // Use full company name when available (prevents short ticker collisions like CAMS/BSE/IDEA)
         $hasProperName = $company->name && strtoupper(trim($company->name)) !== strtoupper(trim($company->symbol));
@@ -70,12 +134,21 @@ class ShareNewsClient
             : "\"{$company->symbol}\" India stock";
 
         $query = "({$term}) (earnings OR results OR order OR contract OR expansion OR capex OR guidance OR brokerage OR profit OR acquisition) -\"share price\" -\"stock price\" -\"market cap\" -\"option chain\" -\"seasonal returns\" when:{$days}d";
-        $url = 'https://news.google.com/rss/search?'.http_build_query([
+
+        return 'https://news.google.com/rss/search?'.http_build_query([
             'q' => $query,
             'hl' => 'en-IN',
             'gl' => 'IN',
             'ceid' => 'IN:en',
         ]);
+    }
+
+    /**
+     * @return array<int, array{title: string, published_at: string, source: string, url: ?string}>
+     */
+    public function fetchGoogleNewsRss(Company $company, int $days = 14, int $maxItems = 6): array
+    {
+        $url = $this->buildRssUrl($company, $days);
 
         try {
             $response = Http::withHeaders([

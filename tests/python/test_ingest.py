@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Unit test for services/screener-ingest/ingest.py forensic HTML parser."""
 
+import email.message
+import io
 import sys
+import tempfile
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "services" / "screener-ingest"))
 import ingest  # noqa: E402
@@ -68,7 +73,45 @@ def main() -> None:
     assert payload["forensics"]["opm_yoy_bps"] == 400.0, payload["forensics"]  # 22% vs 18% = +400 bps
     assert payload["forensics"]["debtor_days"] == 48.0, payload["forensics"]
     assert len(payload["history"]["opm_q"]) == 5
-    print("OK: ingest.py forensic parser assertions passed.")
+
+    # Cache hit skips network & only caches pages with id="profit-loss"
+    with tempfile.TemporaryDirectory() as tmp:
+        with mock.patch.object(ingest, "fetch_html", return_value=SAMPLE_HTML) as m_fetch, \
+             mock.patch.object(ingest.time, "sleep") as m_sleep:
+            html1 = ingest.load_html("DEMO", cache_dir=tmp, max_age_hours=12.0)
+            html2 = ingest.load_html("DEMO", cache_dir=tmp, max_age_hours=12.0)
+            assert html1 == SAMPLE_HTML and html2 == SAMPLE_HTML
+            assert m_fetch.call_count == 1, f"expected 1 fetch, got {m_fetch.call_count}"
+            assert m_sleep.call_count <= 1
+
+    # HTTP 429 retry honors Retry-After and succeeds on retry
+    hdrs = email.message.Message()
+    hdrs["Retry-After"] = "1.5"
+    err_429 = urllib.error.HTTPError("https://www.screener.in/company/DEMO/consolidated/", 429, "Too Many Requests", hdrs, io.BytesIO(b""))
+
+    class _FakeResp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return SAMPLE_HTML.encode("utf-8")
+
+    with mock.patch.object(ingest.urllib.request, "urlopen", side_effect=[err_429, _FakeResp()]), \
+         mock.patch.object(ingest.time, "sleep") as m_sleep:
+        out = ingest.fetch_html("DEMO", max_retries=2, max_retry_wait=5.0)
+        assert out == SAMPLE_HTML
+        m_sleep.assert_called_once_with(1.5)
+
+    # Non-retryable 404 fails immediately without sleeping
+    err_404 = urllib.error.HTTPError("https://www.screener.in/company/BAD/consolidated/", 404, "Not Found", email.message.Message(), io.BytesIO(b""))
+    with mock.patch.object(ingest.urllib.request, "urlopen", side_effect=err_404), \
+         mock.patch.object(ingest.time, "sleep") as m_sleep:
+        try:
+            ingest.fetch_html("BAD", max_retries=2, max_retry_wait=5.0)
+            raise AssertionError("expected 404 to raise")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 404
+        assert m_sleep.call_count == 0
+
+    print("OK: ingest.py forensic parser, cache, and 429 retry assertions passed.")
 
 
 if __name__ == "__main__":

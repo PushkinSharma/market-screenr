@@ -11,6 +11,7 @@ use App\Services\MarketData\NseQuoteFundamentalsService;
 use App\Services\MarketData\ScreenerIngestService;
 use App\Services\MarketData\YahooFinanceClient;
 use App\Support\SqliteDateUpsert;
+use Illuminate\Support\Collection;
 
 class FundamentalsSyncService
 {
@@ -23,13 +24,35 @@ class FundamentalsSyncService
         private ForensicAuditService $forensicAudit,
     ) {}
 
-    public function syncCompany(Company $company): CompanyMetric
+    /**
+     * Pre-fetch Screener.in payloads for a batch of Indian companies in a single Python process.
+     *
+     * @param  Collection<int, Company>  $companies
+     * @return array<string, array<string, mixed>>
+     */
+    public function prefetchScreenerBatch(Collection $companies): array
+    {
+        $symbols = $companies
+            ->where('market', 'IN')
+            ->pluck('symbol')
+            ->map(fn ($s) => strtoupper((string) $s))
+            ->unique()
+            ->values()
+            ->all();
+
+        return $this->screener->fetchBatch($symbols);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $prefetchedScreener  Pre-fetched Screener.in payload (skips per-company Python spawn)
+     */
+    public function syncCompany(Company $company, ?array $prefetchedScreener = null): CompanyMetric
     {
         if ($company->market === 'IN') {
             $this->nseQuote->applyToCompany($company);
             $this->applyYahooValuationIfMissing($company);
 
-            $screenerData = $this->screener->fetchCompanyData($company);
+            $screenerData = $prefetchedScreener ?? $this->screener->fetchCompanyData($company);
             if (! empty($screenerData)) {
                 $this->applyScreenerData($company, $screenerData);
             }

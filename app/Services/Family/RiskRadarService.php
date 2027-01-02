@@ -31,51 +31,65 @@ class RiskRadarService
         ]);
 
         $alerts = [];
+        $activeScope = (string) ($snapshot['active_scope'] ?? 'combined');
+        $isSingleScope = $activeScope !== 'combined';
+        $scopeLabel = (string) ($snapshot['active_scope_label'] ?? 'combined family');
+        $scopedHoldings = $isSingleScope
+            ? ($snapshot['holdings'] ?? [])
+            : ($snapshot['all_holdings'] ?? []);
 
-        // 1. Combined 3-PAN Single-Stock Concentration
+        // 1. Single-Stock Concentration (Combined 3-PAN or Active Member Scope)
         foreach ($snapshot['combined_stocks'] ?? [] as $stock) {
             $pct = (float) $stock['family_weight_pct'];
             $owners = implode(', ', $stock['owners']);
-            if ($pct >= (float) $concentrationCfg['single_stock_family_critical_pct']) {
+            $criticalPct = $isSingleScope
+                ? (float) $concentrationCfg['single_stock_member_critical_pct']
+                : (float) $concentrationCfg['single_stock_family_critical_pct'];
+            $warnPct = (float) $concentrationCfg['single_stock_family_warn_pct'];
+            $scopeText = $isSingleScope ? "{$scopeLabel}'s book" : "combined family equity (across {$owners})";
+
+            if ($pct >= $criticalPct) {
                 $alerts[] = $this->alert(
                     'critical',
                     'Concentration',
                     $stock['symbol'],
-                    sprintf('%s is %.1f%% of combined family equity (₹%.2f L across %s)', $stock['symbol'], $pct, $stock['total_value_inr'] / 100000, $owners),
+                    sprintf('%s is %.1f%% of %s (₹%.2f L)', $stock['symbol'], $pct, $scopeText, $stock['total_value_inr'] / 100000),
                     'Stick to staggered post-April 1 de-risking plan; zero fresh capital.',
                 );
-            } elseif ($pct >= (float) $concentrationCfg['single_stock_family_warn_pct']) {
+            } elseif ($pct >= $warnPct) {
                 $alerts[] = $this->alert(
                     'warning',
                     'Concentration',
                     $stock['symbol'],
-                    sprintf('%s is %.1f%% of combined family equity (₹%.2f L across %s)', $stock['symbol'], $pct, $stock['total_value_inr'] / 100000, $owners),
-                    'Monitor combined 3-PAN sizing before adding.',
+                    sprintf('%s is %.1f%% of %s (₹%.2f L)', $stock['symbol'], $pct, $scopeText, $stock['total_value_inr'] / 100000),
+                    $isSingleScope ? 'Monitor position sizing before adding.' : 'Monitor combined 3-PAN sizing before adding.',
                 );
             }
         }
 
-        // 2. Per-Member Single-Stock Concentration (e.g. PNB 13.4% or single-stock >25%)
-        foreach ($snapshot['all_holdings'] ?? [] as $h) {
-            if (($h['member_weight_pct'] ?? 0) >= (float) $concentrationCfg['single_stock_member_critical_pct']) {
-                $alerts[] = $this->alert(
-                    'critical',
-                    'Member Concentration',
-                    $h['symbol'],
-                    sprintf('%s is %.1f%% of %s\'s book (₹%.2f L)', $h['symbol'], $h['member_weight_pct'], $h['member_name'], $h['market_value_inr'] / 100000),
-                    'Schedule staggered trim inside FY27-28 / FY28-29 tax budget.',
-                );
+        // 2. Per-Member Single-Stock Concentration (shown in Combined view to spotlight single-PAN skew)
+        if (! $isSingleScope) {
+            foreach ($scopedHoldings as $h) {
+                if (($h['member_weight_pct'] ?? 0) >= (float) $concentrationCfg['single_stock_member_critical_pct']) {
+                    $alerts[] = $this->alert(
+                        'critical',
+                        'Member Concentration',
+                        $h['symbol'],
+                        sprintf('%s is %.1f%% of %s\'s book (₹%.2f L)', $h['symbol'], $h['member_weight_pct'], $h['member_name'], $h['market_value_inr'] / 100000),
+                        'Schedule staggered trim inside FY27-28 / FY28-29 tax budget.',
+                    );
+                }
             }
         }
 
-        // 3. Sector & Corporate-Group Concentration
+        // 3. Sector & Corporate-Group Concentration (scoped to active PAN or combined)
         foreach ($snapshot['sector_allocation'] ?? [] as $sec) {
             if (($sec['weight_pct'] ?? 0) >= (float) $concentrationCfg['sector_family_warn_pct']) {
                 $alerts[] = $this->alert(
                     'warning',
                     'Sector Exposure',
                     $sec['label'],
-                    sprintf('%s represents %.1f%% of scoped equity (%s)', $sec['label'], $sec['weight_pct'], implode(', ', array_slice($sec['symbols'], 0, 5))),
+                    sprintf('%s represents %.1f%% of %s (%s)', $sec['label'], $sec['weight_pct'], $isSingleScope ? "{$scopeLabel}'s book" : 'scoped equity', implode(', ', array_slice($sec['symbols'], 0, 5))),
                     'Balance fresh inflows toward underweight compounder sectors.',
                 );
             }
@@ -87,20 +101,20 @@ class RiskRadarService
                     'warning',
                     'Corporate Group',
                     $grp['label'],
-                    sprintf('%s combined family exposure is %.1f%% (₹%.2f L · %s)', $grp['label'], $grp['weight_pct'], $grp['value_inr'] / 100000, implode(', ', $grp['symbols'])),
-                    'Cap combined group exposure across all 3 PANs.',
+                    sprintf('%s exposure is %.1f%% of %s (₹%.2f L · %s)', $grp['label'], $grp['weight_pct'], $isSingleScope ? "{$scopeLabel}'s book" : 'family book', $grp['value_inr'] / 100000, implode(', ', $grp['symbols'])),
+                    'Cap single corporate-group exposure before adding.',
                 );
             }
         }
 
-        // 4. AMC Single-Manager Concentration & Regular-Plan MF Fee Drag
+        // 4. AMC Single-Manager Concentration & Regular-Plan MF Fee Drag (scoped)
         foreach ($snapshot['amc_exposure'] ?? [] as $amc) {
             if (($amc['mf_share_pct'] ?? 0) >= (float) $concentrationCfg['amc_single_manager_warn_pct']) {
                 $alerts[] = $this->alert(
                     'warning',
                     'AMC / Manager Risk',
                     $amc['amc'],
-                    sprintf('%s holds %.1f%% of family MF corpus (₹%.2f L, ₹%s/mo SIP)', $amc['amc'], $amc['mf_share_pct'], $amc['value_inr'] / 100000, number_format($amc['sip_inr'])),
+                    sprintf('%s holds %.1f%% of %s MF corpus (₹%.2f L, ₹%s/mo SIP)', $amc['amc'], $amc['mf_share_pct'], $isSingleScope ? "{$scopeLabel}'s" : 'family', $amc['value_inr'] / 100000, number_format($amc['sip_inr'])),
                     'Keep existing corpus compounding; redirect ongoing SIPs to diversified Direct funds on MFCentral.',
                 );
             }
@@ -118,9 +132,9 @@ class RiskRadarService
             );
         }
 
-        // 5. Technical Alerts: 50-DMA Stop-Loss, RSI, MACD Curl, Volume Dry-Up Pullbacks
+        // 5. Technical Alerts: 50-DMA Stop-Loss, RSI, MACD Curl, Volume Dry-Up Pullbacks (scoped holdings only)
         $seenTech = [];
-        foreach ($snapshot['all_holdings'] ?? [] as $h) {
+        foreach ($scopedHoldings as $h) {
             $sym = $h['symbol'];
             if (isset($seenTech[$sym])) {
                 continue;
@@ -200,8 +214,8 @@ class RiskRadarService
             }
         }
 
-        // 6. Custom Private Price Triggers (e.g., trim-on-bounce or dip-buy levels)
-        $priceMap = collect($snapshot['all_holdings'] ?? [])->keyBy('symbol');
+        // 6. Custom Private Price Triggers (scoped to symbols held in active PAN view)
+        $priceMap = collect($scopedHoldings)->keyBy('symbol');
         $triggers = FamilyRule::query()->where('rule_type', 'price_trigger')->where('is_active', true)->get();
 
         foreach ($triggers as $rule) {

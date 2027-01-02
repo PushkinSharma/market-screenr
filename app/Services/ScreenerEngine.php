@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Enums\ScoreComponent;
-use App\Models\Company;
 use App\Models\CompanyMetric;
 use App\Models\ScreenerPreset;
 use App\Models\ScreenerScore;

@@ -1,10 +1,14 @@
 <?php
 
 use App\Models\CandidateBrief;
+use App\Models\Company;
+use App\Models\CompanyMetric;
 use App\Models\Family\FamilyMember;
 use App\Services\Analysis\CandidateShortlistService;
 use App\Services\Analysis\DisciplineGateService;
 use App\Services\Family\AlphaLedgerService;
+use App\Services\MarketData\BenchmarkSyncService;
+use App\Services\MetricCalculator;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -48,6 +52,26 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         $this->verdictFilter = $verdict;
     }
 
+    public function refreshCandidatePrices(BenchmarkSyncService $benchmarks, MetricCalculator $calculator): void
+    {
+        try {
+            $benchmarks->sync();
+            $benchSeries = $benchmarks->series();
+            $symbols = CandidateBrief::query()->where('is_active', true)->pluck('symbol');
+            $companies = Company::query()->where('market', 'IN')->whereIn('symbol', $symbols)->get();
+
+            $synced = 0;
+            foreach ($companies as $company) {
+                $calculator->syncYahooAndCompute($company, $benchSeries);
+                $synced++;
+            }
+
+            $this->flashMessage = "Refreshed live prices & discipline gates for {$synced} shortlisted candidates.";
+        } catch (\Throwable $e) {
+            $this->flashMessage = 'Price refresh failed: '.$e->getMessage();
+        }
+    }
+
     public function openEntryModal(int $briefId, DisciplineGateService $gates): void
     {
         $brief = CandidateBrief::query()->with('company.latestMetric')->find($briefId);
@@ -74,11 +98,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
             'max_risk_pct' => (float) $this->maxRiskPct,
         ]);
 
-        // If gated by Anti-Chase / R:R, pre-fill as a Watchlist limit order at the disciplined entry ceiling
-        $defaultEntryPrice = (! $gate['passes_all'] && $gate['disciplined_entry_max'] !== null && $gate['disciplined_entry_max'] < $livePrice)
-            ? (float) $gate['disciplined_entry_max']
-            : round($livePrice, 2);
-
+        $defaultEntryPrice = round($livePrice, 2);
         $defaultQty = $gate['risk_sized_qty'] ?: ($defaultEntryPrice > 0 ? max(1, (int) floor(100000 / $defaultEntryPrice)) : 1);
 
         $this->entrySymbol = strtoupper($brief->symbol);
@@ -89,7 +109,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         $this->entryTarget = $brief->target_price;
         $this->entryThesis = $brief->opinion_summary;
         $this->entryCatalyst = $brief->next_event_label ?: mb_substr($brief->why_now, 0, 140);
-        $this->entryStatus = $gate['passes_all'] && $brief->verdict === 'enter' ? 'open' : 'watchlist';
+        $this->entryStatus = 'paper';
         $this->entryGateWarnings = $gate['failed_reasons'];
         $this->entryDisciplinedMax = $gate['disciplined_entry_max'];
         $this->showEntryModal = true;
@@ -107,10 +127,12 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
             'entryQty' => 'required|integer|min:1',
         ]);
 
+        $sleeve = ! empty($this->entryGateWarnings) ? 'chased_breakout' : 'stage2_momentum';
+
         $ledger->createExperiment([
             'family_member_id' => $this->entryMemberId,
             'symbol' => $this->entrySymbol,
-            'sleeve' => 'momentum_2027',
+            'sleeve' => $sleeve,
             'status' => $this->entryStatus,
             'entry_date' => today()->toDateString(),
             'entry_price' => $this->entryPrice,
@@ -125,11 +147,11 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
 
         $this->showEntryModal = false;
         $this->flashMessage = sprintf(
-            'Added %s (%d shares @ ₹%s) to Alpha Lab as %s.',
+            'Logged %s (%d shares @ ₹%s) into Alpha Lab as %s.',
             $this->entrySymbol,
             $this->entryQty,
             number_format($this->entryPrice, 1),
-            $this->entryStatus === 'open' ? 'an Open Position' : 'Watchlist Limit Order',
+            $this->entryStatus === 'open' ? 'a Real Trade' : 'a Paper / What-If Experiment',
         );
     }
 
@@ -139,6 +161,11 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
         if (config('market_screenr.family.enabled') && Schema::connection('family')->hasTable('family_members')) {
             $members = FamilyMember::query()->orderBy('id')->get();
         }
+
+        $candIds = CandidateBrief::query()->where('is_active', true)->pluck('company_id')->filter()->all();
+        $lastSyncedAt = ! empty($candIds)
+            ? CompanyMetric::query()->whereIn('company_id', $candIds)->max('updated_at')
+            : null;
 
         return [
             'data' => $shortlist->snapshot(
@@ -151,6 +178,9 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
             ),
             'familyEnabled' => (bool) config('market_screenr.family.enabled'),
             'members' => $members,
+            'lastSyncedLabel' => $lastSyncedAt
+                ? \Carbon\Carbon::parse($lastSyncedAt)->timezone('Asia/Kolkata')->format('M j, g:i A').' IST'
+                : null,
         ];
     }
 }; ?>
@@ -190,11 +220,23 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                 </select>
             </label>
 
-            <a href="{{ route('alerts') }}" class="desk-btn-secondary whitespace-nowrap">
-                Next 14 Days
-            </a>
+            <button
+                type="button"
+                wire:click="refreshCandidatePrices"
+                wire:loading.attr="disabled"
+                wire:target="refreshCandidatePrices"
+                class="desk-btn-primary whitespace-nowrap"
+            >
+                <span wire:loading.remove wire:target="refreshCandidatePrices">Refresh prices</span>
+                <span wire:loading wire:target="refreshCandidatePrices">Refreshing…</span>
+            </button>
         </div>
     </div>
+    @if($lastSyncedLabel)
+        <div class="-mt-4 text-[12px] num" style="color: var(--ink-muted);">
+            Candidate prices last synced: {{ $lastSyncedLabel }}
+        </div>
+    @endif
 
     @if($flashMessage !== '')
         <div class="px-4 py-3 rounded-lg border flex items-center justify-between gap-3 text-[14px]" style="background-color: var(--positive-bg); border-color: #B7E4CE; color: var(--positive);">
@@ -500,7 +542,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                                     wire:click="openEntryModal({{ $c['id'] }})"
                                     class="{{ $c['is_actionable_now'] ? 'desk-btn-primary' : 'desk-btn-secondary' }}"
                                 >
-                                    {{ $c['is_actionable_now'] ? 'Enter in Alpha Lab' : 'Set Limit Watch' }}
+                                    {{ $c['is_actionable_now'] ? 'Log in Alpha Lab' : 'Paper Test (What-If)' }}
                                 </button>
                             @endif
                         </div>
@@ -616,9 +658,7 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                         <div class="px-3.5 py-3 rounded-lg text-[13px] space-y-1" style="background-color: var(--warning-bg); color: var(--warning);">
                             <div class="font-medium">Anti-Chase / R:R Guard Active</div>
                             <div>{{ implode(' · ', $entryGateWarnings) }}</div>
-                            @if($entryDisciplinedMax)
-                                <div>Pre-filled as a <strong>Watchlist Limit Order</strong> at ₹{{ number_format($entryDisciplinedMax, 0) }} so you don't chase at market.</div>
-                            @endif
+                            <div>Pre-set as a <strong>Paper Trade (What-If)</strong> tagged as <em>Chased Breakout</em> so you can test what would happen without risking real money.</div>
                         </div>
                     @else
                         <div class="px-3.5 py-2.5 rounded-lg text-[13px] font-medium" style="background-color: var(--positive-bg); color: var(--positive);">
@@ -636,10 +676,10 @@ new #[Layout('components.layouts.app')] #[Title('Candidate Shortlist')] class ex
                             </select>
                         </div>
                         <div>
-                            <label class="block text-[13px] mb-1" style="color: var(--ink-secondary);">Track as</label>
+                            <label class="block text-[13px] mb-1" style="color: var(--ink-secondary);">Mode</label>
                             <select wire:model="entryStatus" class="desk-input w-full">
-                                <option value="open">Open Position (Bought)</option>
-                                <option value="watchlist">Watchlist (Limit Order)</option>
+                                <option value="paper">Paper Trade (What-If — no real money)</option>
+                                <option value="open">Real Trade (Actually bought)</option>
                             </select>
                         </div>
                     </div>

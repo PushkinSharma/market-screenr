@@ -4,6 +4,7 @@ namespace App\Services\MarketData;
 
 use App\Models\BenchmarkPrice;
 use App\Support\SqliteDateUpsert;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
 class BenchmarkSyncService
@@ -27,36 +28,41 @@ class BenchmarkSyncService
      *
      * @return array{symbol: string, bars: int}
      */
-    public function sync(?string $symbol = null, int $years = 2): array
+    public function sync(?string $symbol = null, int $years = 2, bool $incremental = true): array
     {
         $target = $symbol ?: $this->primarySymbol();
-        $bars = $this->yahoo->fetchRawHistory($target, $years);
+        $range = $this->resolveSyncRange($target, $years, $incremental);
+        $bars = $this->yahoo->fetchRawHistoryByRange($target, $range);
 
         if (empty($bars) && $target !== $this->fallbackSymbol()) {
             $target = $this->fallbackSymbol();
-            $bars = $this->yahoo->fetchRawHistory($target, $years);
+            $fallbackRange = $this->resolveSyncRange($target, $years, $incremental);
+            $bars = $this->yahoo->fetchRawHistoryByRange($target, $fallbackRange);
         }
 
-        $count = 0;
+        $rows = [];
         foreach ($bars as $bar) {
             if ($bar['close'] === null) {
                 continue;
             }
 
-            SqliteDateUpsert::updateOrCreate(
-                BenchmarkPrice::class,
-                ['symbol' => $target, 'trade_date' => $bar['date']],
-                [
-                    'open' => $bar['open'],
-                    'high' => $bar['high'],
-                    'low' => $bar['low'],
-                    'close' => $bar['close'],
-                    'volume' => $bar['volume'],
-                ],
-                'trade_date',
-            );
-            $count++;
+            $rows[] = [
+                'trade_date' => $bar['date'],
+                'open' => $bar['open'],
+                'high' => $bar['high'],
+                'low' => $bar['low'],
+                'close' => $bar['close'],
+                'volume' => $bar['volume'],
+            ];
         }
+
+        $count = SqliteDateUpsert::bulkUpsertByDate(
+            BenchmarkPrice::class,
+            ['symbol' => $target],
+            $rows,
+            'trade_date',
+            ['open', 'high', 'low', 'close', 'volume'],
+        );
 
         return ['symbol' => $target, 'bars' => $count];
     }
@@ -109,5 +115,36 @@ class BenchmarkSyncService
         }
 
         return $row?->close !== null ? (float) $row->close : null;
+    }
+
+    private function resolveSyncRange(string $symbol, int $years, bool $incremental): string
+    {
+        $defaultRange = match (true) {
+            $years >= 10 => '10y',
+            $years >= 5 => '5y',
+            $years >= 2 => '2y',
+            default => '1y',
+        };
+
+        if (! $incremental) {
+            return $defaultRange;
+        }
+
+        $stats = BenchmarkPrice::query()
+            ->where('symbol', $symbol)
+            ->selectRaw('COUNT(*) as bar_count, MAX(trade_date) as last_date')
+            ->first();
+
+        if ($stats && (int) $stats->bar_count >= 250 && $stats->last_date) {
+            $ageDays = (int) Carbon::parse((string) $stats->last_date)->startOfDay()->diffInDays(today(), false);
+            if ($ageDays <= 5) {
+                return '5d';
+            }
+            if ($ageDays <= 25) {
+                return '1mo';
+            }
+        }
+
+        return $defaultRange;
     }
 }
